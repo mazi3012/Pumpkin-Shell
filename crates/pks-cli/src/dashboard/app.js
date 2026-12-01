@@ -113,6 +113,13 @@
       meta.appendChild(el("span", "check " + s.check, "log: " + s.check));
       meta.appendChild(el("span", null, s.started ? " · started " + clock(s.started) : ""));
       li.appendChild(meta);
+      if (s.shares && s.shares.length) {
+        var shares = el("div", "shares");
+        shares.textContent = "ports: " + s.shares.map(function (x) {
+          return x.port + " " + x.state;
+        }).join(" · ");
+        li.appendChild(shares);
+      }
       list.appendChild(li);
     });
   }

@@ -148,6 +148,7 @@ main { padding: 1.25rem 1.5rem 2rem; display: grid; gap: 1.25rem; max-width: 140
 .session .id { font-family: var(--mono); font-size: .85rem; color: var(--muted); }
 .session .repo { font-family: var(--mono); font-size: .9rem; overflow-wrap: anywhere; margin: .3rem 0; }
 .session .meta { font-size: .82rem; color: var(--muted); }
+.session .shares { font-family: var(--mono); font-size: .82rem; margin-top: .3rem; }
 .state { font-size: .75rem; font-weight: 800; padding: .1rem .5rem; border-radius: 999px; text-transform: uppercase; border: 1px solid var(--line); }
 .state.running { color: #140a02; background: var(--lime); border-color: var(--lime); }
 .state.paused { color: #140a02; background: var(--warn); border-color: var(--warn); }

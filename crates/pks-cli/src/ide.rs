@@ -376,6 +376,12 @@ fn publish_record(
     verdict: &str,
 ) {
     let target = format!("127.0.0.1:{port}");
+    // Shares change while the IDE runs, so each change is also printed here.
+    match verdict {
+        "allow" => eprintln!("ide: port {port} is shared: http://127.0.0.1:{port}"),
+        "close" => eprintln!("ide: port {port} is no longer shared"),
+        _ => {}
+    }
     if let Ok(mut guard) = log.lock()
         && let Some(logger) = guard.as_mut()
     {
