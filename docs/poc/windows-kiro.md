@@ -81,8 +81,8 @@ As `pks-sandbox`, try to read `C:\Users\<you>\.ssh`. It must be denied.
 | Job Object kills children on close | yes | yes (2026-12-02) | Tool: `scripts/poc/windows-job-launch.ps1` (CreateProcessWithLogonW suspended, AssignProcessToJobObject, KILL_ON_JOB_CLOSE). Closing the launcher killed `cmd` and its child `ping` |
 | Loopback 127.0.0.1:3128 reachable | yes | | |
 | Direct internet from Kiro shell | fails | no (2026-12-02) | `curl.exe -I https://example.com` returned 200 as pks-sandbox. Expected: the network filter (6.3) is not set up yet |
-| WMI-started process: internet | fails | | |
-| schtasks-started process: internet | fails | | |
+| WMI-started process: internet | fails | yes (2026-12-02) | `Win32_Process.Create` child: curl could not connect (`scripts/poc/windows-escape-tests.ps1`) |
+| schtasks-started process: internet | fails | not proven | Task registered (S4U) but never ran: blank last result, no output. Likely cause: pks-sandbox lacks "Log on as a batch job". Needs admin to test |
 | Cleanup removes the scheduled task | yes | | |
 | `.ssh` read as pks-sandbox | denied | partly | `C:\Users\91840\.ssh` does not exist on this machine, so not tested as written. Proxy test on `.aws`: denied. Control on `C:\Users\Public`: listed normally. `cmd` prints "File Not Found" for a denied folder |
 
