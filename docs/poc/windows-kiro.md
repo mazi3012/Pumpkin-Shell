@@ -77,8 +77,8 @@ As `pks-sandbox`, try to read `C:\Users\<you>\.ssh`. It must be denied.
 | Check | Expected | Result | Notes |
 |---|---|---|---|
 | User created, not admin | yes | yes (2026-12-02) | SID S-1-5-21-3432604380-1312673838-929580696-1005. Enabled, password required, member of Users only. Not in Administrators. Created by `scripts/poc/windows-sandbox-user.ps1`, fixed by `windows-sandbox-user-fix.ps1` |
-| Kiro starts as pks-sandbox | yes | | |
-| Job Object kills children on close | yes | | tool used: |
+| Kiro starts as pks-sandbox | yes | not yet | Kiro itself not run. `cmd.exe` runs as pks-sandbox inside the job (see below) |
+| Job Object kills children on close | yes | yes (2026-12-02) | Tool: `scripts/poc/windows-job-launch.ps1` (CreateProcessWithLogonW suspended, AssignProcessToJobObject, KILL_ON_JOB_CLOSE). Closing the launcher killed `cmd` and its child `ping` |
 | Loopback 127.0.0.1:3128 reachable | yes | | |
 | Direct internet from Kiro shell | fails | | |
 | WMI-started process: internet | fails | | |
@@ -88,4 +88,10 @@ As `pks-sandbox`, try to read `C:\Users\<you>\.ssh`. It must be denied.
 
 ## Findings and open questions
 
-(Write here: what broke, what Kiro needed, which commands were wrong.)
+- `Get-Credential` and `Start-Process -Credential` did not work well here. The Get-Credential dialog could hang unseen, and `Start-Process` returns no process handle for another user's process, so it cannot be put in a job. The launcher uses `CreateProcessWithLogonW` instead, which returns a full-access handle.
+- `CreateProcessWithLogonW` returned error 3 (path not found) when the application path was left empty. Passing the full path to `cmd.exe` fixed it.
+- Setting the desktop to `WinSta0\Default` made the program fail at start with `0xC0000142` (DLL init failed). Leaving the desktop empty fixed it.
+- A `runas /profile` run created `C:\Users\pks-sandbox`. This did not fix the error 3, so the profile was not the cause.
+- Closing the launcher kills the job. Process tree checked: `cmd` and its child `ping`.
+- Open: Kiro itself, the network filter (6.3), and escape tests (6.4). Processes started with WMI or `schtasks` are outside the job, so 6.4 is where that gap gets tested.
+- Open: the Windows Firewall rule for `-LocalUser` must allow only 127.0.0.1 on the proxy port. Check the current Microsoft docs before using it.
