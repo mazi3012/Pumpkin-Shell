@@ -219,7 +219,10 @@ The shared Rust core holds the proxy, mirror, detection engine, log, policy, bro
 - Detection of a listening port (2026-11-24 decision): the host supervisor polls the sandbox's TCP listen table (`/proc/<pid>/net/tcp` for processes in the sandbox) every 2 seconds. This replaces seccomp notify for `bind`, which is not built yet. A port that opens and closes within one poll interval is not offered. Polling never opens a port; only the user's Open Preview does. The seccomp `bind` watch stays a possible later hardening step (DECISIONS 2026-11-24).
 - The prompt is shown with zenity on the host. The port is accepted only as an integer from 1024 to 65535 and is shown as a number, never as text from the sandbox.
 - Open Preview starts the host relay at once, without restarting the session. Each port needs its own approval.
-- The host relay for a port is closed when the session ends, or when the user stops that share.
+- A share lasts as long as its server. When the port stops listening in the sandbox, the host relay for it closes, and a server that starts on that port again needs a new approval.
+- A port the user denied is not offered again in the same session. One session shows at most 8 popups, one at a time; after that, no more are shown and the user is told to use `--publish <port>`. The limit stops a sandbox process from wearing the user down.
+- `--no-publish-prompt` turns the popup off. Ports given with `--publish` are still shared.
+- The host relay for a port is closed when the session ends, or when its server stops.
 - A share ends when the session ends. Each share, denial and close is written to the signed log (`layer = "pub"`).
 - The banner and the dashboard show the active shares.
 - Documented risk: any program on this computer can reach a shared port while it is open. A page served by the app runs in the host browser and can probe other `localhost` services. The README recommends a separate browser profile for shared apps.

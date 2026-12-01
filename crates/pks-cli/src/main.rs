@@ -80,6 +80,10 @@ Leave out the folder to choose it in a window (needs zenity).")]
         /// Share a sandbox port with this computer, for example 3000. Repeatable.
         #[arg(long = "publish", value_name = "PORT")]
         publish: Vec<u16>,
+        /// Do not ask when the sandbox starts a local server. Ports given with
+        /// --publish are still shared.
+        #[arg(long)]
+        no_publish_prompt: bool,
     },
     /// Open a repository in an IDE that runs inside the sandbox.
     Ide {
@@ -94,6 +98,10 @@ Leave out the folder to choose it in a window (needs zenity).")]
         /// Share a sandbox port with this computer, for example 3000. Repeatable.
         #[arg(long = "publish", value_name = "PORT")]
         publish: Vec<u16>,
+        /// Do not ask when the sandbox starts a local server. Ports given with
+        /// --publish are still shared.
+        #[arg(long)]
+        no_publish_prompt: bool,
     },
     /// Internal: the step inside the sandbox that applies Landlock and seccomp, then runs the IDE.
     #[command(hide = true)]
@@ -295,12 +303,20 @@ fn main() -> ExitCode {
             path,
             no_dashboard,
             publish,
-        }) => open_project(ide, path, no_dashboard, publish),
+            no_publish_prompt,
+        }) => open_project(ide, path, no_dashboard, publish, !no_publish_prompt),
         Some(Command::Kiro {
             path,
             no_dashboard,
             publish,
-        }) => open_project(ide::Ide::Kiro, path, no_dashboard, publish),
+            no_publish_prompt,
+        }) => open_project(
+            ide::Ide::Kiro,
+            path,
+            no_dashboard,
+            publish,
+            !no_publish_prompt,
+        ),
         Some(Command::Dashboard { port }) => dashboard::run(port),
         #[cfg(target_os = "linux")]
         Some(Command::SandboxInit {
@@ -370,6 +386,7 @@ fn open_project(
     path: Option<PathBuf>,
     no_dashboard: bool,
     publish: Vec<u16>,
+    prompt: bool,
 ) -> ExitCode {
     let (usage, name) = match ide {
         ide::Ide::Kiro => ("pumpkin-shell kiro /yourfolderhere", "Kiro"),
@@ -438,7 +455,7 @@ fn open_project(
         });
     }
     banner::show(env!("CARGO_PKG_VERSION"), &rows);
-    ide::run(ide, &path, &publish)
+    ide::run(ide, &path, &publish, prompt)
 }
 
 #[cfg(test)]
