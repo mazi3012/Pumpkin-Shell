@@ -1,0 +1,91 @@
+# Phase 6: Windows proof of concept (Kiro as `pks-sandbox`)
+
+Goal: prove the Windows design (separate user, Job Object, network filter by user)
+before anything is built on it. PRD 6.2, PHASES Phase 6, steering `windows.md`.
+
+Status: **not run yet.** Fill in the results section during the test.
+
+## Before you start
+
+- Windows 10 or 11 with an admin account (step 1 creates a user).
+- Kiro installed for the normal user.
+- Git for Windows.
+- Rust from rustup (only needed later, to build Pumpkin-Shell).
+- The repo: `git clone https://github.com/mazi3012/pumpkin-shell.git`
+- Write down: Windows version, Kiro version, whether the machine is a VM.
+
+Note: `scripts/poc/windows-kiro.ps1` does NOT exist in the repo. An older note in
+DECISIONS said it did; it was never committed. The steps below are manual.
+
+## Steps
+
+### 1. Create the sandbox user (Phase 6.1)
+
+In an admin PowerShell:
+
+```powershell
+net user pks-sandbox <a-long-random-password> /add
+```
+
+Expected: `The command completed successfully.` The user is not in the Administrators group.
+Check: `net localgroup Administrators` does not list `pks-sandbox`.
+Record the user's SID:
+
+```powershell
+whoami /user   # run as pks-sandbox, or:
+(New-Object System.Security.Principal.NTAccount("pks-sandbox")).Translate([System.Security.Principal.SecurityIdentifier]).Value
+```
+
+### 2. Run Kiro as that user in a Job Object (Phase 6.2)
+
+Open question for the meeting: which tool starts a process inside a Job Object with
+kill-on-close, on this machine. No tool is chosen yet. Options to check:
+a small test program written for this PoC, or an existing tool that sets a
+job limit. Do not assume one; write down which one was used.
+
+Expected: Kiro starts as `pks-sandbox`. Closing the job ends Kiro and its children.
+
+### 3. Network: only the loopback proxy port (Phase 6.3)
+
+Goal: traffic from the `pks-sandbox` SID may reach 127.0.0.1 on one stub port and nothing else.
+
+Open question: whether Windows Firewall rules that match a local user are enough, or
+whether WFP filters are needed. Check the current Windows documentation before
+using a command. Record the exact command and its result.
+
+Start a stub listener on 127.0.0.1:3128 (any small program is fine) for the test.
+
+### 4. Escape tests (Phase 6.4)
+
+Run these as `pks-sandbox` from inside the job:
+- A direct internet request, for example `curl.exe -I https://example.com` (should fail).
+- A process started through WMI (`Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine="curl.exe -I https://example.com"}`). It must not reach the internet.
+- A scheduled task that does the same (`schtasks /create`). It must not reach the internet, and cleanup must remove it.
+
+### 5. Access to your files (Phase 6 done-when)
+
+As `pks-sandbox`, try to read `C:\Users\<you>\.ssh`. It must be denied.
+
+## Done when (from PHASES)
+
+- Kiro runs as `pks-sandbox`.
+- `C:\Users\<you>\.ssh` is denied.
+- A direct `curl` fails.
+
+## Results (fill in during the test)
+
+| Check | Expected | Result | Notes |
+|---|---|---|---|
+| User created, not admin | yes | | |
+| Kiro starts as pks-sandbox | yes | | |
+| Job Object kills children on close | yes | | tool used: |
+| Loopback 127.0.0.1:3128 reachable | yes | | |
+| Direct internet from Kiro shell | fails | | |
+| WMI-started process: internet | fails | | |
+| schtasks-started process: internet | fails | | |
+| Cleanup removes the scheduled task | yes | | |
+| `.ssh` read as pks-sandbox | denied | | |
+
+## Findings and open questions
+
+(Write here: what broke, what Kiro needed, which commands were wrong.)
