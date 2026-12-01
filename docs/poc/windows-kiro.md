@@ -77,14 +77,14 @@ As `pks-sandbox`, try to read `C:\Users\<you>\.ssh`. It must be denied.
 | Check | Expected | Result | Notes |
 |---|---|---|---|
 | User created, not admin | yes | yes (2026-12-02) | SID S-1-5-21-3432604380-1312673838-929580696-1005. Enabled, password required, member of Users only. Not in Administrators. Created by `scripts/poc/windows-sandbox-user.ps1`, fixed by `windows-sandbox-user-fix.ps1` |
-| Kiro starts as pks-sandbox | yes | not yet | Kiro itself not run. `cmd.exe` runs as pks-sandbox inside the job (see below) |
+| Kiro starts as pks-sandbox | yes | yes, from a copy (2026-12-02) | Original install path exits with code 1 before any log is written. A copy at `C:\Users\Public\KiroCopy` starts and runs as pks-sandbox. Sign-in browser does not open (expected, no browser broker yet) |
 | Job Object kills children on close | yes | yes (2026-12-02) | Tool: `scripts/poc/windows-job-launch.ps1` (CreateProcessWithLogonW suspended, AssignProcessToJobObject, KILL_ON_JOB_CLOSE). Closing the launcher killed `cmd` and its child `ping` |
 | Loopback 127.0.0.1:3128 reachable | yes | | |
-| Direct internet from Kiro shell | fails | | |
+| Direct internet from Kiro shell | fails | no (2026-12-02) | `curl.exe -I https://example.com` returned 200 as pks-sandbox. Expected: the network filter (6.3) is not set up yet |
 | WMI-started process: internet | fails | | |
 | schtasks-started process: internet | fails | | |
 | Cleanup removes the scheduled task | yes | | |
-| `.ssh` read as pks-sandbox | denied | | |
+| `.ssh` read as pks-sandbox | denied | partly | `C:\Users\91840\.ssh` does not exist on this machine, so not tested as written. Proxy test on `.aws`: denied. Control on `C:\Users\Public`: listed normally. `cmd` prints "File Not Found" for a denied folder |
 
 ## Findings and open questions
 
