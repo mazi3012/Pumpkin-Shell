@@ -26,9 +26,9 @@ fn a_new_listener_is_reported_within_three_seconds() {
             || pks_sandbox::linux::notify::listening_ports(pid),
             Duration::from_millis(200),
             &flag,
-            |port| {
+            |changes| {
                 if let Ok(mut list) = sink.lock() {
-                    list.push((port, started.elapsed()));
+                    list.extend(changes.opened.iter().map(|port| (*port, started.elapsed())));
                 }
             },
         );

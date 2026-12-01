@@ -50,7 +50,7 @@ fn create_private_dir(dir: &Path) -> std::io::Result<()> {
 /// Runs the IDE on `repo`. Returns the IDE's exit code, or 2 when the session
 /// could not start (the IDE is not started in that case).
 #[cfg(target_os = "linux")]
-pub fn run(ide: Ide, repo: &Path, publish: &[u16]) -> ExitCode {
+pub fn run(ide: Ide, repo: &Path, publish: &[u16], prompt: bool) -> ExitCode {
     use pks_core::paths::{self, process_env};
     use pks_sandbox::linux::LinuxBackend;
     use pks_sandbox::{LaunchSpec, Roots, SandboxBackend};
@@ -163,8 +163,8 @@ pub fn run(ide: Ide, repo: &Path, publish: &[u16]) -> ExitCode {
         display_file: Some(session.dir.join(crate::clipboard::DISPLAY_FILE)),
         mirror_socket: Some(session.dir.join("mirror.sock")),
         supervisor_socket: Some(session.dir.join(SUPERVISOR_SOCKET)),
-        // Always on: a port the user approves from the popup needs the agent too.
-        publish: true,
+        // The agent runs when a port can be shared: by flag, or from a popup.
+        publish: prompt || !publish.is_empty(),
     };
     let init_exe = match std::env::current_exe() {
         Ok(path) => path,
@@ -286,37 +286,23 @@ pub fn run(ide: Ide, repo: &Path, publish: &[u16]) -> ExitCode {
         std::sync::Arc::clone(&monitor_stop),
     );
     // Port popups (FR-PUB, phase 20.3): a listener that a shell started in the
-    // sandbox is offered to the user. Polling runs until the session ends.
-    let prompt = {
-        let stop = std::sync::Arc::clone(&session.broker_stop);
-        let log = std::sync::Arc::clone(&session.log);
-        let dir = session.dir.clone();
-        let socket = session.dir.join("broker").join(PUBLISH_SOCKET);
-        let hash = effective.hash();
-        let display = std::env::var_os("DISPLAY");
-        let published = publish.to_vec();
-        std::thread::spawn(move || {
-            let mut shares = Vec::new();
-            pks_detect::ports::poll(
-                || {
-                    pks_detect::read_pid(&dir)
-                        .map(pks_sandbox::linux::notify::shell_started_listeners)
-                        .unwrap_or_default()
-                },
-                pks_detect::ports::POLL_INTERVAL,
-                &stop,
-                |port| {
-                    shares.extend(offer_port(
-                        port, &socket, &stop, &log, &hash, &display, &published,
-                    ));
-                },
-            );
-            // Each share's thread writes its close record before the session ends.
-            for share in shares {
-                let _ = share.join();
-            }
-        })
-    };
+    // sandbox is offered to the user. Off with --no-publish-prompt.
+    let sharing = prompt.then(|| {
+        start_port_sharing(
+            std::sync::Arc::new(SharingContext {
+                book: std::sync::Mutex::new(pks_detect::ports::OfferBook::new()),
+                live: std::sync::Mutex::new(std::collections::BTreeSet::new()),
+                shares: std::sync::Mutex::new(Some(Vec::new())),
+                log: std::sync::Arc::clone(&session.log),
+                policy_hash: effective.hash(),
+                agent_socket: session.dir.join("broker").join(PUBLISH_SOCKET),
+                display: std::env::var_os("DISPLAY"),
+                session_stop: std::sync::Arc::clone(&session.broker_stop),
+            }),
+            session.dir.clone(),
+            publish.to_vec(),
+        )
+    });
     let result = backend.run(&spec);
     stop_watch.store(true, std::sync::atomic::Ordering::Relaxed);
     monitor_stop.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -326,7 +312,9 @@ pub fn run(ide: Ide, repo: &Path, publish: &[u16]) -> ExitCode {
     session
         .broker_stop
         .store(true, std::sync::atomic::Ordering::Relaxed);
-    let _ = prompt.join();
+    if let Some(thread) = sharing {
+        let _ = thread.join();
+    }
     session.check_workspace(repo);
     for &port in publish {
         publish_record(&session.log, &effective.hash(), port, "close");
@@ -411,49 +399,227 @@ fn offerable(port: u16) -> bool {
     (1024..=65535).contains(&port) && port != crate::dashboard::DEFAULT_PORT
 }
 
-/// Asks the user about one port the sandbox started listening on. Open Preview
-/// shares it at once, with no restart. Anything else is a denial: closing the
-/// popup, timing out, or no desktop. Each choice goes to the signed log.
+/// A port the user approved from a popup, with the relay that serves it.
 #[cfg(target_os = "linux")]
-fn offer_port(
+struct Share {
     port: u16,
-    agent_socket: &Path,
-    stop: &std::sync::Arc<std::sync::atomic::AtomicBool>,
-    log: &std::sync::Arc<std::sync::Mutex<Option<pks_core::log::Logger>>>,
-    policy_hash: &str,
-    display: &Option<std::ffi::OsString>,
-    published: &[u16],
-) -> Option<std::thread::JoinHandle<()>> {
-    if !offerable(port) || published.contains(&port) {
-        return None;
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    relay: std::thread::JoinHandle<()>,
+}
+
+#[cfg(target_os = "linux")]
+impl Share {
+    /// Closes the host listener and waits for the relay to finish.
+    fn close(self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = self.relay.join();
     }
+}
+
+/// State shared by the polling thread and the popup thread (FR-PUB).
+#[cfg(target_os = "linux")]
+struct SharingContext {
+    book: std::sync::Mutex<pks_detect::ports::OfferBook>,
+    /// Ports a shell started in the sandbox is listening on now.
+    live: std::sync::Mutex<std::collections::BTreeSet<u16>>,
+    /// Open shares. `None` once the session is over, so none opens late.
+    shares: std::sync::Mutex<Option<Vec<Share>>>,
+    log: std::sync::Arc<std::sync::Mutex<Option<pks_core::log::Logger>>>,
+    policy_hash: String,
+    agent_socket: PathBuf,
+    display: Option<std::ffi::OsString>,
+    session_stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// Starts port sharing: one thread polls the sandbox's listeners and never
+/// blocks, and one thread shows the popups, one at a time. A share lasts as
+/// long as its server: when the port stops listening, the host listener
+/// closes, and a server that starts on it again is asked about again.
+#[cfg(target_os = "linux")]
+fn start_port_sharing(
+    ctx: std::sync::Arc<SharingContext>,
+    session_dir: PathBuf,
+    published: Vec<u16>,
+) -> std::thread::JoinHandle<()> {
+    let (queue, requests) = std::sync::mpsc::channel::<u16>();
+    let popups = std::sync::Arc::clone(&ctx);
+    // Not joined: a popup left open at session end closes on its own timeout,
+    // and its answer is ignored.
+    std::thread::spawn(move || {
+        for port in requests {
+            ask_and_share(port, &popups);
+        }
+    });
+    std::thread::spawn(move || {
+        pks_detect::ports::poll(
+            || {
+                pks_detect::read_pid(&session_dir)
+                    .map(pks_sandbox::linux::notify::shell_started_listeners)
+                    .unwrap_or_default()
+            },
+            pks_detect::ports::POLL_INTERVAL,
+            &ctx.session_stop,
+            |changes| ports_changed(changes, &ctx, &queue, &published),
+        );
+        // The session is over: close every share, and accept no new one.
+        let open = ctx
+            .shares
+            .lock()
+            .ok()
+            .and_then(|mut shares| shares.take())
+            .unwrap_or_default();
+        for share in open {
+            share.close();
+        }
+    })
+}
+
+/// Reacts to a poll: closes the shares whose server stopped, and queues a
+/// popup for each new port the user has not been asked about.
+#[cfg(target_os = "linux")]
+fn ports_changed(
+    changes: &pks_detect::ports::Changes,
+    ctx: &SharingContext,
+    queue: &std::sync::mpsc::Sender<u16>,
+    published: &[u16],
+) {
+    use pks_detect::ports::Verdict;
+    for &port in &changes.closed {
+        if let Ok(mut live) = ctx.live.lock() {
+            live.remove(&port);
+        }
+        close_share(ctx, port);
+        if let Ok(mut book) = ctx.book.lock() {
+            book.closed(port);
+        }
+    }
+    for &port in &changes.opened {
+        if let Ok(mut live) = ctx.live.lock() {
+            live.insert(port);
+        }
+        if !offerable(port) || published.contains(&port) {
+            continue;
+        }
+        let verdict = ctx
+            .book
+            .lock()
+            .map_or(Verdict::Skip, |mut book| book.consider(port));
+        match verdict {
+            Verdict::Ask => {
+                let _ = queue.send(port);
+            }
+            Verdict::Skip => {}
+            Verdict::Limit { first } => {
+                if first {
+                    publish_record(&ctx.log, &ctx.policy_hash, port, "limit");
+                    eprintln!(
+                        "ide: more than {} ports opened in this session. No more preview popups; \\
+                         use --publish <port> to share one.",
+                        pks_detect::ports::MAX_OFFERS
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Closes the shares on `port`.
+#[cfg(target_os = "linux")]
+fn close_share(ctx: &SharingContext, port: u16) {
+    let closing: Vec<Share> = {
+        let Ok(mut guard) = ctx.shares.lock() else {
+            return;
+        };
+        let Some(shares) = guard.as_mut() else {
+            return;
+        };
+        let (gone, kept) = std::mem::take(shares)
+            .into_iter()
+            .partition(|share| share.port == port);
+        *shares = kept;
+        gone
+    };
+    for share in closing {
+        share.close();
+    }
+}
+
+/// Asks the user about one port. Open Preview shares it at once, with no
+/// restart. Anything else is a denial: closing the popup, timing out, or no
+/// desktop. Each outcome goes to the signed log.
+#[cfg(target_os = "linux")]
+fn ask_and_share(port: u16, ctx: &SharingContext) {
+    use pks_detect::ports::Outcome;
+    use std::sync::atomic::Ordering;
     let title = "Pumpkin-Shell: local preview";
     let text = format!("Your app started a local preview on port {port}. Open it?");
-    let chosen = crate::ask::choose(display.clone(), title, &text, &["Open Preview", "Deny"]);
-    if chosen.as_deref() != Some("Open Preview") {
-        publish_record(log, policy_hash, port, "deny");
-        return None;
-    }
-    match std::net::TcpListener::bind(("127.0.0.1", port)) {
-        Ok(listener) => {
-            publish_record(log, policy_hash, port, "allow");
-            let socket = agent_socket.to_path_buf();
-            let stop = std::sync::Arc::clone(stop);
-            let log = std::sync::Arc::clone(log);
-            let hash = policy_hash.to_owned();
-            Some(std::thread::spawn(move || {
-                let _ = pks_sandbox::linux::broker::publish_host(listener, socket, port, stop);
-                publish_record(&log, &hash, port, "close");
-            }))
+    let chosen = crate::ask::choose(ctx.display.clone(), title, &text, &["Open Preview", "Deny"]);
+    let resolve = |outcome| {
+        if let Ok(mut book) = ctx.book.lock() {
+            book.resolve(port, outcome);
         }
+    };
+    let record = |verdict| publish_record(&ctx.log, &ctx.policy_hash, port, verdict);
+    let listening = || ctx.live.lock().is_ok_and(|live| live.contains(&port));
+    if chosen.as_deref() != Some("Open Preview") {
+        resolve(Outcome::Denied);
+        record("deny");
+        return;
+    }
+    // The server may have stopped, or the session ended, while the popup was open.
+    if ctx.session_stop.load(Ordering::Relaxed) || !listening() {
+        resolve(Outcome::Gone);
+        record("gone");
+        return;
+    }
+    let listener = match std::net::TcpListener::bind(("127.0.0.1", port)) {
+        Ok(listener) => listener,
         Err(error) => {
-            publish_record(log, policy_hash, port, "error");
+            resolve(Outcome::Denied);
+            record("error");
             crate::ask::notice(
-                display.clone(),
+                ctx.display.clone(),
                 title,
                 &format!("Port {port} is not free on this computer ({error})."),
             );
-            None
+            return;
+        }
+    };
+    record("allow");
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let relay = {
+        let flag = std::sync::Arc::clone(&stop);
+        let socket = ctx.agent_socket.clone();
+        let log = std::sync::Arc::clone(&ctx.log);
+        let hash = ctx.policy_hash.clone();
+        std::thread::spawn(move || {
+            let _ = pks_sandbox::linux::broker::publish_host(listener, socket, port, flag);
+            publish_record(&log, &hash, port, "close");
+        })
+    };
+    let share = Share { port, stop, relay };
+    // Registered under the lock, which is `None` once the session is over.
+    let late = match ctx.shares.lock() {
+        Ok(mut guard) => match guard.as_mut() {
+            Some(shares) => {
+                shares.push(share);
+                None
+            }
+            None => Some(share),
+        },
+        Err(_) => Some(share),
+    };
+    if let Some(share) = late {
+        share.close();
+        resolve(Outcome::Gone);
+        return;
+    }
+    resolve(Outcome::Shared);
+    // The server may have stopped between the check and the registration.
+    if !listening() {
+        close_share(ctx, port);
+        if let Ok(mut book) = ctx.book.lock() {
+            book.closed(port);
         }
     }
 }
@@ -1158,7 +1324,7 @@ mod tests {
 
 /// The sandbox is Linux-only until Phase 16.
 #[cfg(not(target_os = "linux"))]
-pub fn run(_ide: Ide, _repo: &Path, _publish: &[u16]) -> ExitCode {
+pub fn run(_ide: Ide, _repo: &Path, _publish: &[u16], _prompt: bool) -> ExitCode {
     eprintln!("ide: the sandbox is Linux-only until Phase 16 (Windows).");
     ExitCode::from(EXIT_SETUP)
 }
@@ -1278,4 +1444,140 @@ pub fn sandbox_relay(
 ) -> ExitCode {
     eprintln!("sandbox-relay: Linux only");
     ExitCode::from(1)
+}
+
+#[cfg(test)]
+#[cfg(target_os = "linux")]
+mod sharing_tests {
+    use super::*;
+    use pks_detect::ports::{Changes, MAX_OFFERS, Outcome};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::atomic::AtomicBool;
+    use std::sync::{Arc, Mutex, mpsc};
+
+    fn context() -> SharingContext {
+        SharingContext {
+            book: Mutex::new(pks_detect::ports::OfferBook::new()),
+            live: Mutex::new(std::collections::BTreeSet::new()),
+            shares: Mutex::new(Some(Vec::new())),
+            log: Arc::new(Mutex::new(None)),
+            policy_hash: String::new(),
+            agent_socket: PathBuf::from("/nonexistent"),
+            display: None,
+            session_stop: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    fn opened(ports: &[u16]) -> Changes {
+        Changes {
+            opened: ports.to_vec(),
+            closed: Vec::new(),
+        }
+    }
+
+    /// Opens a real host listener served by the real relay, and registers it.
+    fn open_share(ctx: &SharingContext) -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&stop);
+        let relay = std::thread::spawn(move || {
+            let _ = pks_sandbox::linux::broker::publish_host(
+                listener,
+                PathBuf::from("/none"),
+                port,
+                flag,
+            );
+        });
+        ctx.live.lock().unwrap().insert(port);
+        ctx.shares
+            .lock()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .push(Share { port, stop, relay });
+        port
+    }
+
+    #[test]
+    fn a_share_closes_when_its_server_stops() {
+        let ctx = context();
+        let (queue, _requests) = mpsc::channel();
+        let port = open_share(&ctx);
+        drop(TcpStream::connect(("127.0.0.1", port)).unwrap());
+        let stopped = Changes {
+            opened: Vec::new(),
+            closed: vec![port],
+        };
+        ports_changed(&stopped, &ctx, &queue, &[]);
+        assert!(
+            TcpStream::connect(("127.0.0.1", port)).is_err(),
+            "the host port is still open after its server stopped"
+        );
+        assert!(ctx.shares.lock().unwrap().as_ref().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_server_that_starts_again_on_a_closed_share_is_asked_about_again() {
+        let ctx = context();
+        let (queue, requests) = mpsc::channel();
+        let port = open_share(&ctx);
+        {
+            let mut book = ctx.book.lock().unwrap();
+            assert_eq!(book.consider(port), pks_detect::ports::Verdict::Ask);
+            book.resolve(port, Outcome::Shared);
+        }
+        let stopped = Changes {
+            opened: Vec::new(),
+            closed: vec![port],
+        };
+        ports_changed(&stopped, &ctx, &queue, &[]);
+        ports_changed(&opened(&[port]), &ctx, &queue, &[]);
+        assert_eq!(requests.try_recv(), Ok(port));
+    }
+
+    #[test]
+    fn a_denied_port_is_not_queued_again() {
+        let ctx = context();
+        let (queue, requests) = mpsc::channel();
+        {
+            let mut book = ctx.book.lock().unwrap();
+            assert_eq!(book.consider(4100), pks_detect::ports::Verdict::Ask);
+            book.resolve(4100, Outcome::Denied);
+        }
+        ports_changed(&opened(&[4100]), &ctx, &queue, &[]);
+        assert!(requests.try_recv().is_err());
+    }
+
+    #[test]
+    fn no_more_than_the_limit_of_popups_are_queued() {
+        let ctx = context();
+        let (queue, requests) = mpsc::channel();
+        let many: Vec<u16> = (4200..4200 + 3 * u16::try_from(MAX_OFFERS).unwrap()).collect();
+        ports_changed(&opened(&many), &ctx, &queue, &[]);
+        let queued: Vec<u16> = requests.try_iter().collect();
+        assert_eq!(queued.len(), MAX_OFFERS, "{queued:?}");
+    }
+
+    #[test]
+    fn reserved_published_and_dashboard_ports_are_not_queued() {
+        let ctx = context();
+        let (queue, requests) = mpsc::channel();
+        let dashboard = crate::dashboard::DEFAULT_PORT;
+        ports_changed(&opened(&[80, 1023, dashboard, 5000]), &ctx, &queue, &[5000]);
+        assert!(requests.try_recv().is_err());
+    }
+
+    #[test]
+    fn the_session_ending_closes_every_share() {
+        let ctx = context();
+        let port = open_share(&ctx);
+        let open = ctx.shares.lock().unwrap().take().unwrap();
+        for share in open {
+            share.close();
+        }
+        assert!(TcpStream::connect(("127.0.0.1", port)).is_err());
+        // Nothing can register a share after the session is over.
+        assert!(ctx.shares.lock().unwrap().is_none());
+    }
 }
