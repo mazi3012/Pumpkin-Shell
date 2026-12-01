@@ -93,5 +93,7 @@ As `pks-sandbox`, try to read `C:\Users\<you>\.ssh`. It must be denied.
 - Setting the desktop to `WinSta0\Default` made the program fail at start with `0xC0000142` (DLL init failed). Leaving the desktop empty fixed it.
 - A `runas /profile` run created `C:\Users\pks-sandbox`. This did not fix the error 3, so the profile was not the cause.
 - Closing the launcher kills the job. Process tree checked: `cmd` and its child `ping`.
-- Open: Kiro itself, the network filter (6.3), and escape tests (6.4). Processes started with WMI or `schtasks` are outside the job, so 6.4 is where that gap gets tested.
+- Scheduled-task escape check: not proven. Findings in order: (1) a task registered as interactive-only, which `schtasks` allows, never ran; (2) a task registered with `/np` or the PowerShell cmdlets failed with "Access denied" from the sandbox user; (3) the same registration failed from an admin window too. A batch-logon right was granted to `pks-sandbox` during the attempt (`scripts/poc/windows-batch-logon-right.ps1`). It did not help and should be removed with `-Remove`. The check moves to Phase 16, where a service owns task registration and cleanup.
+- Firewall: rules `PKS sandbox block outbound IPv4` and `IPv6` (`scripts/poc/windows-network-rules.ps1`). Remove with `-Remove`.
+- Kiro: the original install under the user profile exits with code 1 before writing a log. A copy under `C:\Users\Public\KiroCopy` runs as `pks-sandbox`. Cause of the original failure not found.
 - Open: the Windows Firewall rule for `-LocalUser` must allow only 127.0.0.1 on the proxy port. Check the current Microsoft docs before using it.

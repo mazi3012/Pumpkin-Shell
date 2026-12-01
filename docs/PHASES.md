@@ -15,7 +15,7 @@ Ordered roadmap for building v1.0. Work one phase at a time, in number order. A 
 | 3 | `doctor` (Linux) | T1 | Linux | | done (PR #2 merged) |
 | 4 | `scan` | T4 | Both | **v0.1** | done (PR #5 merged, CI green on both runners; step 4.12 tag v0.1 pending) |
 | 5 | Linux PoC: Kiro in bwrap | T2 | Linux | | done (PR #6 merged, CI green; accepted with a VS Code stand-in, real Kiro test is PRD scenario 2) |
-| 6 | Windows PoC: Kiro as `pks-sandbox` | T3 | Windows | | deferred: after first release |
+| 6 | Windows PoC: Kiro as `pks-sandbox` | T3 | Windows | | in-progress: 6.1 to 6.4 mostly done on branch `phase-6-windows-poc`; scheduled-task escape check open (moved to Phase 16, see DECISIONS 2026-12-02) |
 | 7 | Policy and signed log | T5 | Both | | done (PR #7 merged, CI green on both runners) |
 | 8 | Linux `ide` backend | T6 | Linux | | done (PR #8 merged at e9daf3f, CI green on both runners; Kiro reaches its sign-in screen) |
 | 9 | Egress proxy | T7 | Both | | done (PR #9 merged at f8ce48c) |
@@ -157,6 +157,8 @@ Steps: 5.1 [x], 5.2 [x] (Xephyr; GPU and `/dev/shm` not needed, fonts from `/usr
 ## Phase 6: Windows PoC: Kiro as `pks-sandbox` (deferred: after first release)
 
 **Goal:** prove the Windows design (separate user, WFP, Job Object) before building on it.
+
+**Status (2026-12-02): in-progress.** Done-when items: Kiro runs as `pks-sandbox` (from a copy, see `docs/poc/windows-kiro.md`); `.ssh` read denied (proxy test on `.aws`, a dummy `.ssh` canary exists); direct `curl` fails. Open: scheduled-task escape check (moved to Phase 16). Results and commands: `docs/poc/windows-kiro.md`.
 
 6.1. Create local non-admin user `pks-sandbox` manually.
 6.2. Run Kiro as that user inside a Job Object with kill-on-close.
