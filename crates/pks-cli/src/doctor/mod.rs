@@ -64,6 +64,7 @@ fn collect() -> Vec<Check> {
         checks::landlock_check(probe::landlock_abi()),
         checks::seccomp_check(probe::seccomp_notify_supported()),
         checks::display_check(wayland, x11),
+        checks::popup_check(probe::zenity_installed(), wayland || x11),
         kiro,
     ]
 }

@@ -222,6 +222,7 @@ The shared Rust core holds the proxy, mirror, detection engine, log, policy, bro
 - A share lasts as long as its server. When the port stops listening in the sandbox, the host relay for it closes, and a server that starts on that port again needs a new approval.
 - A port the user denied is not offered again in the same session. One session shows at most 8 popups, one at a time; after that, no more are shown and the user is told to use `--publish <port>`. The limit stops a sandbox process from wearing the user down.
 - `--no-publish-prompt` turns the popup off. Ports given with `--publish` are still shared.
+- `pumpkin-shell doctor` reports whether the popup can work: zenity installed and a desktop (`DISPLAY` set). Without either, new ports are denied and the report says so. This is a warning, not a failure, because the sandbox stays safe.
 - The host relay for a port is closed when the session ends, or when its server stops.
 - A share ends when the session ends. Each share, denial and close is written to the signed log (`layer = "pub"`).
 - The banner and the dashboard show the active shares.

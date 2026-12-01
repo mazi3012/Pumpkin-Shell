@@ -108,6 +108,18 @@ pub fn seccomp_notify_supported() -> bool {
     ret == 0
 }
 
+/// True when a `zenity` program is on the PATH (phase 20.6). It is looked up,
+/// not run: zenity needs a display to start, and this check must work without one.
+pub fn zenity_installed() -> bool {
+    let Some(path) = std::env::var_os("PATH") else {
+        return false;
+    };
+    std::env::split_paths(&path).any(|dir| {
+        std::fs::metadata(dir.join("zenity"))
+            .is_ok_and(|meta| meta.is_file() && meta.mode() & 0o111 != 0)
+    })
+}
+
 /// Display session from the environment: `(wayland, x11)`.
 pub fn display_session() -> (bool, bool) {
     let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|value| !value.is_empty());
