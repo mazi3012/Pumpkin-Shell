@@ -552,51 +552,58 @@ fn chain_to(
 /// returned. Empty when unreadable.
 #[must_use]
 pub fn shell_started_listeners(root: i32) -> Vec<u16> {
-    let mut listeners = Vec::new();
-    for file in ["tcp", "tcp6"] {
-        if let Ok(text) = std::fs::read_to_string(format!("/proc/{root}/net/{file}")) {
-            listeners.extend(parse_listening(&text));
-        }
-    }
-    if listeners.is_empty() {
-        return Vec::new();
-    }
     let table = process_table();
     let mut ports = Vec::new();
     for &pid in table.keys() {
-        let Ok(fds) = std::fs::read_dir(format!("/proc/{pid}/fd")) else {
+        // Only processes that have a shell between them and the root.
+        let from_shell = chain_to(&table, pid, root).is_some_and(|chain| {
+            chain.iter().any(|p| {
+                table
+                    .get(p)
+                    .is_some_and(|(_, name)| SHELLS.contains(&name.as_str()))
+            })
+        });
+        if !from_shell {
             continue;
-        };
-        for fd in fds.flatten() {
-            let Ok(target) = std::fs::read_link(fd.path()) else {
-                continue;
-            };
-            let target = target.to_string_lossy();
-            let Some(inode) = target
-                .strip_prefix("socket:[")
-                .and_then(|s| s.strip_suffix(']'))
-                .and_then(|s| s.parse::<u64>().ok())
-            else {
-                continue;
-            };
-            let Some(&(port, _)) = listeners.iter().find(|(_, found)| *found == inode) else {
-                continue;
-            };
-            let from_shell = chain_to(&table, pid, root).is_some_and(|chain| {
-                chain.iter().any(|p| {
-                    table
-                        .get(p)
-                        .is_some_and(|(_, name)| SHELLS.contains(&name.as_str()))
-                })
-            });
-            if from_shell {
-                ports.push(port);
+        }
+        let sockets = socket_inodes(pid);
+        if sockets.is_empty() {
+            continue;
+        }
+        // The listen table of this process's own network namespace. The root
+        // process can sit in the host's namespace while the sandbox has its
+        // own, so the root's table cannot be used for the sandbox's sockets.
+        for file in ["tcp", "tcp6"] {
+            if let Ok(text) = std::fs::read_to_string(format!("/proc/{pid}/net/{file}")) {
+                ports.extend(
+                    parse_listening(&text)
+                        .into_iter()
+                        .filter(|(_, inode)| sockets.contains(inode))
+                        .map(|(port, _)| port),
+                );
             }
         }
     }
     ports.sort_unstable();
     ports.dedup();
     ports
+}
+
+/// The inodes of the sockets a process holds open, from `/proc/<pid>/fd`.
+fn socket_inodes(pid: i32) -> Vec<u64> {
+    let Ok(fds) = std::fs::read_dir(format!("/proc/{pid}/fd")) else {
+        return Vec::new();
+    };
+    fds.flatten()
+        .filter_map(|fd| std::fs::read_link(fd.path()).ok())
+        .filter_map(|target| {
+            target
+                .to_string_lossy()
+                .strip_prefix("socket:[")
+                .and_then(|s| s.strip_suffix(']'))
+                .and_then(|s| s.parse().ok())
+        })
+        .collect()
 }
 
 /// Reads `len` bytes of the sandbox process's memory at `addr`.
