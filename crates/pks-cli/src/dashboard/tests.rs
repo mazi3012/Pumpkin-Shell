@@ -341,3 +341,64 @@ fn the_background_start_serves_the_page_on_the_port_it_returns() -> TestResult {
     assert!(String::from_utf8(body)?.contains("Pumpkin-Shell"));
     Ok(())
 }
+
+#[test]
+fn a_share_shows_its_last_state_in_its_session() {
+    use super::summary::{EventView, shares_of};
+    let event = |verdict: &str, target: &str, ts: u64| EventView {
+        session: "s".to_owned(),
+        seq: ts,
+        ts,
+        layer: "pub".to_owned(),
+        rule: "PUB-SHARE".to_owned(),
+        severity: Severity::Notice,
+        target: target.to_owned(),
+        verdict: verdict.to_owned(),
+    };
+    let events = vec![
+        event("allow", "127.0.0.1:3000", 1),
+        event("deny", "127.0.0.1:3001", 2),
+        event("allow", "127.0.0.1:3002", 3),
+        event("close", "127.0.0.1:3002", 4),
+        event("allow", "127.0.0.1:3003", 5),
+        event("allow", "10.0.0.9:3004", 6),
+    ];
+    let running = shares_of(&events, true);
+    let state = |list: &[super::summary::ShareView], port: u16| {
+        list.iter().find(|s| s.port == port).map(|s| s.state)
+    };
+    assert_eq!(state(&running, 3000), Some("shared"));
+    assert_eq!(state(&running, 3001), Some("denied"));
+    assert_eq!(state(&running, 3002), Some("closed"));
+    assert_eq!(state(&running, 3003), Some("shared"));
+    // A target that is not 127.0.0.1 is not a share on this computer.
+    assert_eq!(state(&running, 3004), None);
+    // Once the session has ended, a share that was still open is shown as ended.
+    let ended = shares_of(&events, false);
+    assert_eq!(state(&ended, 3000), Some("ended"));
+    assert_eq!(state(&ended, 3002), Some("closed"));
+}
+
+#[test]
+fn the_snapshot_lists_the_shares_of_each_session() -> TestResult {
+    let data = tempfile::tempdir()?;
+    session(
+        data.path(),
+        "shared-session",
+        &[
+            ("pub", "127.0.0.1:3000", "PUB-SHARE", "allow"),
+            ("pub", "127.0.0.1:3000", "PUB-SHARE", "close"),
+        ],
+    )?;
+    let mut checker = Checker::new(data.path().to_path_buf());
+    let snap = snapshot(&mut checker, 0);
+    let found = snap
+        .sessions
+        .iter()
+        .find(|s| s.id == "shared-session")
+        .ok_or("session not listed")?;
+    assert_eq!(found.shares.len(), 1, "{:?}", found.shares);
+    assert_eq!(found.shares[0].port, 3000);
+    assert_eq!(found.shares[0].state, "closed");
+    Ok(())
+}

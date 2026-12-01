@@ -84,6 +84,52 @@ pub enum Check {
     Unavailable,
 }
 
+/// A port the sandbox shared with this computer, as its last `pub` record
+/// says (PRD FR-PUB). `state` is one of `shared`, `ended`, `closed`, `denied`,
+/// `not shared`, `error`, `limit reached`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ShareView {
+    pub port: u16,
+    pub state: &'static str,
+    pub ts: u64,
+}
+
+/// The state of each port in one session, from its `pub` records. The
+/// records are in file order, so the last one for a port decides its state.
+/// A port still shared in a session that has ended is shown as `ended`.
+#[must_use]
+pub fn shares_of(events: &[EventView], running: bool) -> Vec<ShareView> {
+    let mut last: std::collections::BTreeMap<u16, ShareView> = std::collections::BTreeMap::new();
+    for event in events.iter().filter(|e| e.layer == "pub") {
+        let Some(port) = event
+            .target
+            .strip_prefix("127.0.0.1:")
+            .and_then(|p| p.parse::<u16>().ok())
+        else {
+            continue;
+        };
+        let state = match event.verdict.as_str() {
+            "allow" if running => "shared",
+            "allow" => "ended",
+            "close" => "closed",
+            "deny" => "denied",
+            "gone" => "not shared",
+            "error" => "error",
+            "limit" => "limit reached",
+            _ => continue,
+        };
+        last.insert(
+            port,
+            ShareView {
+                port,
+                state,
+                ts: event.ts,
+            },
+        );
+    }
+    last.into_values().collect()
+}
+
 /// One session on the page.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SessionView {
@@ -95,6 +141,7 @@ pub struct SessionView {
     pub findings: u64,
     pub check: Check,
     pub check_detail: String,
+    pub shares: Vec<ShareView>,
 }
 
 /// Counts shown as cards.
@@ -292,6 +339,7 @@ pub fn snapshot(checker: &mut Checker, now: u64) -> Snapshot {
         if check == Check::Failed {
             totals.logs_failed += 1;
         }
+        let shares = shares_of(&parsed, running);
         let mut findings = 0;
         for event in &parsed {
             count(&mut totals, event);
@@ -316,6 +364,7 @@ pub fn snapshot(checker: &mut Checker, now: u64) -> Snapshot {
             findings,
             check,
             check_detail,
+            shares,
         });
         events.extend(parsed);
     }
