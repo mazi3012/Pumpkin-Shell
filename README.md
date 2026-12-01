@@ -194,20 +194,36 @@ The release notes and the escape corpus are in
 
 ### Open a server from the sandbox in your browser
 
-A server the agent starts inside the sandbox is not reachable from your browser
-by default. To share a port, give it with `--publish`:
+When the agent starts a server inside the sandbox, a popup on your desktop asks:
+"Your app started a local preview on port 3000. Open it?" Click **Open Preview**,
+then open `http://127.0.0.1:3000/`. Click **Deny**, or close the popup, and the
+port stays closed. Nothing inside the sandbox can click the popup for you.
+
+What to know:
+
+- Only the port you approve is shared, and only with this computer (`127.0.0.1`).
+- A share ends when its server stops. If the server starts again on that port, you are asked again.
+- A port you deny is not asked about again in the same session.
+- A session asks at most 8 times. After that, no more popups appear. Use `--publish` for another port.
+- The popup only offers ports from 1024 to 65535.
+- The popup needs zenity and a desktop. `pumpkin-shell doctor` reports if either is missing. Without them, new ports are denied.
+- The terminal prints a line when a share opens or closes. The dashboard lists each session's ports and their state.
+
+To share a port without the popup, give it with `--publish`:
 
 ```sh
 pumpkin-shell kiro /yourfolderhere --publish 3000
 ```
 
-Then open `http://127.0.0.1:3000/`. Only that port is shared, and only with this
-computer (127.0.0.1). The share ends when Kiro closes. The banner lists the
-shared ports. Ports 3128 and 8765 are used by Pumpkin-Shell and cannot be shared.
+That port is shared from the start, and the banner lists it. Add `--no-publish-prompt` to turn the popup off for a session. Ports 3128 and 8765 are used by Pumpkin-Shell and cannot be shared.
 
-Any program on this computer can reach a shared port while it is open. A page
-the app serves runs in your browser, so open shared apps in a separate browser
-profile.
+**Open shared apps in a separate browser profile.** Any program on this computer can reach a shared port while it is open. A page the app serves runs in your browser, so it could use the cookies of your normal profile. A new profile has none of them. With Google Chrome:
+
+```sh
+google-chrome --user-data-dir="$(mktemp -d)" http://127.0.0.1:3000/
+```
+
+The new window has an empty profile in a temporary folder under `/tmp`. Delete that folder when you are done. The same flag works for other Chromium-based browsers.
 
 Open a project in the sandboxed Kiro:
 
