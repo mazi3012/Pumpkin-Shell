@@ -29,7 +29,7 @@ Ordered roadmap for building v1.0. Work one phase at a time, in number order. A 
 | 17 | Windows parity | T15 | Windows | | deferred: after first release |
 | 18 | v1.0 release (first release: Linux, Kiro) | T16 | Linux | **v1.0** | in-progress (branch `phase-18-release`) |
 | 19 | Local dashboard (after first release) | FR-DASH | Linux | | done (Pumpkin-Shell Watch; tests and screenshot 2026-11-22) |
-| 20 | Publish a sandbox port to the host (after 1.0.3) | FR-PUB | Linux | | in-progress: `--publish` built (1.0.4); port detection by polling (20.1) built, popup (20.3) and doctor check (20.6) not built |
+| 20 | Publish a sandbox port to the host (after 1.0.3) | FR-PUB | Linux | | in-progress: `--publish` (1.0.4) and port detection by polling (20.1) merged in PR #23 and PR #26; popup for shell-started listeners (20.3) built and tested, real desktop popup not yet checked; dashboard list (20.5), doctor check (20.6) and popup tests (20.8) not built |
 
 **First-release scope (set 2026-11-21, see DECISIONS.md):** Linux and Kiro only. Phases 6, 13, 16 and 17 are deferred until after the first release. Phase 6 keeps its number, and it is out of order on purpose. The PRD runs the Windows proof of concept early, so the design can change before anything depends on it. Nothing in the first release waits on Phase 6.
 

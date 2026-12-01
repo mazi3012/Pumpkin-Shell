@@ -459,7 +459,7 @@ pub fn listening_ports(pid: i32) -> Vec<u16> {
     let mut ports = Vec::new();
     for file in ["tcp", "tcp6"] {
         if let Ok(text) = std::fs::read_to_string(format!("/proc/{pid}/net/{file}")) {
-            ports.extend(parse_listening(&text));
+            ports.extend(parse_listening(&text).into_iter().map(|(port, _)| port));
         }
     }
     ports.sort_unstable();
@@ -467,8 +467,9 @@ pub fn listening_ports(pid: i32) -> Vec<u16> {
     ports
 }
 
-/// Parses the LISTEN rows (state `0A`) of a `/proc/net/tcp` table.
-fn parse_listening(table: &str) -> Vec<u16> {
+/// Parses the LISTEN rows (state `0A`) of a `/proc/net/tcp` table into
+/// `(port, inode)` pairs. The inode is the socket's, as in `socket:[inode]`.
+fn parse_listening(table: &str) -> Vec<(u16, u64)> {
     table
         .lines()
         .skip(1)
@@ -480,7 +481,127 @@ fn parse_listening(table: &str) -> Vec<u16> {
                 return None;
             }
             let (_, port) = local.rsplit_once(':')?;
-            u16::from_str_radix(port, 16).ok()
+            let inode = fields.get(9)?.parse().ok()?;
+            Some((u16::from_str_radix(port, 16).ok()?, inode))
+        })
+        .collect()
+}
+
+/// Process names of shells. A listener owned by a process under one of them
+/// was started from a terminal command.
+const SHELLS: [&str; 4] = ["bash", "sh", "zsh", "fish"];
+
+/// The deepest process tree the walk follows. Real trees are far shallower.
+const MAX_DEPTH: usize = 64;
+
+/// Each process's parent and command name, from `/proc/<pid>/stat`.
+fn process_table() -> std::collections::HashMap<i32, (i32, String)> {
+    let mut table = std::collections::HashMap::new();
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return table;
+    };
+    for entry in entries.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|s| s.parse::<i32>().ok())
+        else {
+            continue;
+        };
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            continue;
+        };
+        // The command name is in parentheses and may contain spaces or `)`.
+        let (Some(open), Some(close)) = (stat.find('('), stat.rfind(')')) else {
+            continue;
+        };
+        let name = stat[open + 1..close].to_owned();
+        let parent = stat[close + 1..]
+            .split_whitespace()
+            .nth(1)
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        table.insert(pid, (parent, name));
+    }
+    table
+}
+
+/// The pids from `pid` up to, but not including, `root`. `None` when `pid` is
+/// not under `root`.
+fn chain_to(
+    table: &std::collections::HashMap<i32, (i32, String)>,
+    pid: i32,
+    root: i32,
+) -> Option<Vec<i32>> {
+    let mut chain = Vec::new();
+    let mut current = pid;
+    for _ in 0..MAX_DEPTH {
+        if current == root {
+            return Some(chain);
+        }
+        let (parent, _) = table.get(&current)?;
+        chain.push(current);
+        current = *parent;
+    }
+    None
+}
+
+/// The TCP ports that a shell started under `root` is listening on. A shell
+/// is a process named in [`SHELLS`]. The sandbox's own services (the IDE's
+/// helpers, the relays) are not started from a shell, so they are not
+/// returned. Empty when unreadable.
+#[must_use]
+pub fn shell_started_listeners(root: i32) -> Vec<u16> {
+    let table = process_table();
+    let mut ports = Vec::new();
+    for &pid in table.keys() {
+        // Only processes that have a shell between them and the root.
+        let from_shell = chain_to(&table, pid, root).is_some_and(|chain| {
+            chain.iter().any(|p| {
+                table
+                    .get(p)
+                    .is_some_and(|(_, name)| SHELLS.contains(&name.as_str()))
+            })
+        });
+        if !from_shell {
+            continue;
+        }
+        let sockets = socket_inodes(pid);
+        if sockets.is_empty() {
+            continue;
+        }
+        // The listen table of this process's own network namespace. The root
+        // process can sit in the host's namespace while the sandbox has its
+        // own, so the root's table cannot be used for the sandbox's sockets.
+        for file in ["tcp", "tcp6"] {
+            if let Ok(text) = std::fs::read_to_string(format!("/proc/{pid}/net/{file}")) {
+                ports.extend(
+                    parse_listening(&text)
+                        .into_iter()
+                        .filter(|(_, inode)| sockets.contains(inode))
+                        .map(|(port, _)| port),
+                );
+            }
+        }
+    }
+    ports.sort_unstable();
+    ports.dedup();
+    ports
+}
+
+/// The inodes of the sockets a process holds open, from `/proc/<pid>/fd`.
+fn socket_inodes(pid: i32) -> Vec<u64> {
+    let Ok(fds) = std::fs::read_dir(format!("/proc/{pid}/fd")) else {
+        return Vec::new();
+    };
+    fds.flatten()
+        .filter_map(|fd| std::fs::read_link(fd.path()).ok())
+        .filter_map(|target| {
+            target
+                .to_string_lossy()
+                .strip_prefix("socket:[")
+                .and_then(|s| s.strip_suffix(']'))
+                .and_then(|s| s.parse().ok())
         })
         .collect()
 }
@@ -638,8 +759,8 @@ mod tests {
 
     #[test]
     fn only_listening_rows_give_ports() {
-        let table = "  sl  local_address rem_address   st tx_queue rx_queue\n   0: 0100007F:0BD0 00000000:0000 0A 00000000:00000000\n   1: 0100007F:1F90 0100007F:9C40 01 00000000:00000000\n   2: 00000000:0016 00000000:0000 0A 00000000:00000000\n";
-        assert_eq!(parse_listening(table), vec![0x0BD0, 0x0016]);
+        let table = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n   0: 0100007F:0BD0 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 111 1 0000000000000000 100 0 0 10 0\n   1: 0100007F:1F90 0100007F:9C40 01 00000000:00000000 00:00000000 00000000  1000        0 222 1 0000000000000000 100 0 0 10 0\n   2: 00000000:0016 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 333 1 0000000000000000 100 0 0 10 0\n";
+        assert_eq!(parse_listening(table), vec![(0x0BD0, 111), (0x0016, 333)]);
     }
 
     #[test]

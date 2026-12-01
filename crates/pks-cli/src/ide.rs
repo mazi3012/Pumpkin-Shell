@@ -123,7 +123,7 @@ pub fn run(ide: Ide, repo: &Path, publish: &[u16]) -> ExitCode {
         std::thread::spawn(move || {
             let _ = pks_sandbox::linux::broker::publish_host(listener, agent_socket, port, stop);
         });
-        publish_record(&session, &effective.hash(), port, "allow");
+        publish_record(&session.log, &effective.hash(), port, "allow");
     }
     let spec_install = install(ide);
     let ide_home = data.join("ide-home").join(spec_install.name);
@@ -163,7 +163,8 @@ pub fn run(ide: Ide, repo: &Path, publish: &[u16]) -> ExitCode {
         display_file: Some(session.dir.join(crate::clipboard::DISPLAY_FILE)),
         mirror_socket: Some(session.dir.join("mirror.sock")),
         supervisor_socket: Some(session.dir.join(SUPERVISOR_SOCKET)),
-        publish: !publish.is_empty(),
+        // Always on: a port the user approves from the popup needs the agent too.
+        publish: true,
     };
     let init_exe = match std::env::current_exe() {
         Ok(path) => path,
@@ -284,15 +285,51 @@ pub fn run(ide: Ide, repo: &Path, publish: &[u16]) -> ExitCode {
         },
         std::sync::Arc::clone(&monitor_stop),
     );
+    // Port popups (FR-PUB, phase 20.3): a listener that a shell started in the
+    // sandbox is offered to the user. Polling runs until the session ends.
+    let prompt = {
+        let stop = std::sync::Arc::clone(&session.broker_stop);
+        let log = std::sync::Arc::clone(&session.log);
+        let dir = session.dir.clone();
+        let socket = session.dir.join("broker").join(PUBLISH_SOCKET);
+        let hash = effective.hash();
+        let display = std::env::var_os("DISPLAY");
+        let published = publish.to_vec();
+        std::thread::spawn(move || {
+            let mut shares = Vec::new();
+            pks_detect::ports::poll(
+                || {
+                    pks_detect::read_pid(&dir)
+                        .map(pks_sandbox::linux::notify::shell_started_listeners)
+                        .unwrap_or_default()
+                },
+                pks_detect::ports::POLL_INTERVAL,
+                &stop,
+                |port| {
+                    shares.extend(offer_port(
+                        port, &socket, &stop, &log, &hash, &display, &published,
+                    ));
+                },
+            );
+            // Each share's thread writes its close record before the session ends.
+            for share in shares {
+                let _ = share.join();
+            }
+        })
+    };
     let result = backend.run(&spec);
     stop_watch.store(true, std::sync::atomic::Ordering::Relaxed);
     monitor_stop.store(true, std::sync::atomic::Ordering::Relaxed);
     let _ = monitor_thread.join();
     let _ = watch_thread.join();
     let _ = poll_thread.join();
+    session
+        .broker_stop
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let _ = prompt.join();
     session.check_workspace(repo);
     for &port in publish {
-        publish_record(&session, &effective.hash(), port, "close");
+        publish_record(&session.log, &effective.hash(), port, "close");
     }
     session.close();
     match result {
@@ -344,9 +381,14 @@ const PUBLISH_SOCKET: &str = "publish.sock";
 /// Writes one publish event to the session log: `allow` when a port is shared,
 /// `close` when the session ends (FR-PUB).
 #[cfg(target_os = "linux")]
-fn publish_record(session: &Session, policy_hash: &str, port: u16, verdict: &str) {
+fn publish_record(
+    log: &std::sync::Mutex<Option<pks_core::log::Logger>>,
+    policy_hash: &str,
+    port: u16,
+    verdict: &str,
+) {
     let target = format!("127.0.0.1:{port}");
-    if let Ok(mut guard) = session.log.lock()
+    if let Ok(mut guard) = log.lock()
         && let Some(logger) = guard.as_mut()
     {
         let _ = logger.append(
@@ -359,6 +401,60 @@ fn publish_record(session: &Session, policy_hash: &str, port: u16, verdict: &str
             },
             now_ms(),
         );
+    }
+}
+
+/// Whether a newly listening port may be offered to the user (PRD FR-PUB):
+/// an integer from 1024 to 65535, and not the dashboard's port.
+#[cfg(target_os = "linux")]
+fn offerable(port: u16) -> bool {
+    (1024..=65535).contains(&port) && port != crate::dashboard::DEFAULT_PORT
+}
+
+/// Asks the user about one port the sandbox started listening on. Open Preview
+/// shares it at once, with no restart. Anything else is a denial: closing the
+/// popup, timing out, or no desktop. Each choice goes to the signed log.
+#[cfg(target_os = "linux")]
+fn offer_port(
+    port: u16,
+    agent_socket: &Path,
+    stop: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+    log: &std::sync::Arc<std::sync::Mutex<Option<pks_core::log::Logger>>>,
+    policy_hash: &str,
+    display: &Option<std::ffi::OsString>,
+    published: &[u16],
+) -> Option<std::thread::JoinHandle<()>> {
+    if !offerable(port) || published.contains(&port) {
+        return None;
+    }
+    let title = "Pumpkin-Shell: local preview";
+    let text = format!("Your app started a local preview on port {port}. Open it?");
+    let chosen = crate::ask::choose(display.clone(), title, &text, &["Open Preview", "Deny"]);
+    if chosen.as_deref() != Some("Open Preview") {
+        publish_record(log, policy_hash, port, "deny");
+        return None;
+    }
+    match std::net::TcpListener::bind(("127.0.0.1", port)) {
+        Ok(listener) => {
+            publish_record(log, policy_hash, port, "allow");
+            let socket = agent_socket.to_path_buf();
+            let stop = std::sync::Arc::clone(stop);
+            let log = std::sync::Arc::clone(log);
+            let hash = policy_hash.to_owned();
+            Some(std::thread::spawn(move || {
+                let _ = pks_sandbox::linux::broker::publish_host(listener, socket, port, stop);
+                publish_record(&log, &hash, port, "close");
+            }))
+        }
+        Err(error) => {
+            publish_record(log, policy_hash, port, "error");
+            crate::ask::notice(
+                display.clone(),
+                title,
+                &format!("Port {port} is not free on this computer ({error})."),
+            );
+            None
+        }
     }
 }
 
