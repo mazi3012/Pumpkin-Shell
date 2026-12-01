@@ -170,6 +170,8 @@ Record every product or architecture decision here with a date. Never delete ent
 
 | 2026-12-01 | **Phase 20.6: doctor check for the popup.** The step's old text asked for a check on bind notify. Detection does not use seccomp notify (DECISIONS 2026-11-24), so that check was dropped and replaced by a check on what the popup needs: zenity on the PATH and a desktop. The check only warns, because without the popup every new port is simply denied. zenity is found by a PATH lookup, not by running it: `zenity --version` needs a display, so running it gave a false "not installed" when `DISPLAY` was unset (found by testing). | Doctor should describe the feature that exists |
 
+| 2026-12-01 | **Phase 20.7: browser advice in the README.** The profile command uses `--user-data-dir` with a new temporary folder, and it was run here with Google Chrome against a local server. The Chromium man page documents `--user-data-dir` and `--app=URL`. `--app` was not used in the README because it could not be checked on a screen here. The README no longer says the banner lists popup shares: the banner prints once at startup, so popup shares appear as terminal lines and in the dashboard | Accurate, tested advice; no unverified flags |
+
 ## Assumed defaults (not yet confirmed by user)
 
 | Topic | Default |
