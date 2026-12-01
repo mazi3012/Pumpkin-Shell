@@ -29,7 +29,7 @@ Ordered roadmap for building v1.0. Work one phase at a time, in number order. A 
 | 17 | Windows parity | T15 | Windows | | deferred: after first release |
 | 18 | v1.0 release (first release: Linux, Kiro) | T16 | Linux | **v1.0** | in-progress (branch `phase-18-release`) |
 | 19 | Local dashboard (after first release) | FR-DASH | Linux | | done (Pumpkin-Shell Watch; tests and screenshot 2026-11-22) |
-| 20 | Publish a sandbox port to the host (after 1.0.3) | FR-PUB | Linux | | in-progress: `--publish` built (1.0.4); prompt on bind (20.1, 20.3) and doctor check (20.6) not built |
+| 20 | Publish a sandbox port to the host (after 1.0.3) | FR-PUB | Linux | | in-progress: `--publish` built (1.0.4); port detection by polling (20.1) built, popup (20.3) and doctor check (20.6) not built |
 
 **First-release scope (set 2026-11-21, see DECISIONS.md):** Linux and Kiro only. Phases 6, 13, 16 and 17 are deferred until after the first release. Phase 6 keeps its number, and it is out of order on purpose. The PRD runs the Windows proof of concept early, so the design can change before anything depends on it. Nothing in the first release waits on Phase 6.
 
@@ -434,7 +434,7 @@ Extra, not in the original list: clipboard copy out and paste in, each after a d
 
 **Blocked by:** none. Approved 2026-11-23.
 
-**Status (1.0.4):** 20.2, 20.4 and the log and banner parts of 20.5 are built and tested, including a real sandbox test (a server inside the sandbox answers a host connection through the published port). Not built: 20.1 (detection by polling, replacing seccomp `bind`, DECISIONS 2026-11-24), 20.3 (zenity popup), 20.5 dashboard list of shares, 20.6 doctor check, and 20.8 popup security tests. Status: `in-progress` on branch `phase-20-publish-prompt`.
+**Status (1.0.4):** 20.2, 20.4 and the log and banner parts of 20.5 are built and tested, including a real sandbox test (a server inside the sandbox answers a host connection through the published port). 20.1 detection by polling is built and tested (`pks-detect::ports`), but not yet wired into the launcher; wiring comes with 20.3. Not built: 20.3 (zenity popup), 20.5 dashboard list of shares, 20.6 doctor check, and 20.8 popup security tests. Status: `in-progress` on branch `phase-20-publish-prompt`.
 
 20.1. Port detection by polling. The host supervisor reads the sandbox's TCP listen table every 2 seconds (`/proc/<pid>/net/tcp` for processes in the sandbox) and reports new loopback listeners. Test: a server started in the sandbox is reported within 3 seconds; a port that is closed before the next poll is not reported; no port is opened by detection alone. Seccomp `bind` notify is not built in this phase (DECISIONS 2026-11-24).
 20.2. `--publish <port>` on `kiro` and `ide`. The host relay listens on host `127.0.0.1:<port>` only, and forwards to sandbox `127.0.0.1:<port>` through the existing relay socket. Test: a request to the host port reaches a server in the sandbox; a request to any other port is refused.
