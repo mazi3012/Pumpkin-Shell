@@ -168,6 +168,8 @@ Record every product or architecture decision here with a date. Never delete ent
 
 | 2026-12-01 | **Phase 20.5: how shares are shown.** The dashboard shows each session's ports and their state, read from the signed `pub` records, so it needs no new state and stays read-only (PRD FR-DASH). The banner is printed once at startup, so it can't show shares that open later; instead each share opening or closing prints one line in the terminal, and the dashboard shows the rest. Options 3 and 4 from the 2026-12-01 review (dashboard Stop and Approve buttons) are not built: they need a PRD change and, for Approve, a design the sandbox cannot tamper with. Limits: state comes from the last record per port, so a share whose session crashed shows its last state, not a live one | Read-only, from data already in the signed log |
 
+| 2026-12-01 | **Phase 20.6: doctor check for the popup.** The step's old text asked for a check on bind notify. Detection does not use seccomp notify (DECISIONS 2026-11-24), so that check was dropped and replaced by a check on what the popup needs: zenity on the PATH and a desktop. The check only warns, because without the popup every new port is simply denied. zenity is found by a PATH lookup, not by running it: `zenity --version` needs a display, so running it gave a false "not installed" when `DISPLAY` was unset (found by testing). | Doctor should describe the feature that exists |
+
 ## Assumed defaults (not yet confirmed by user)
 
 | Topic | Default |

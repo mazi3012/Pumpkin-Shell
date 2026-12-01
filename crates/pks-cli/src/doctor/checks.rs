@@ -212,6 +212,27 @@ pub fn display_check(wayland: bool, x11: bool) -> Check {
     }
 }
 
+/// Port popup check (phase 20.6, PRD FR-PUB). The popup needs zenity and a
+/// desktop. Without them every new port is denied, so this only warns: the
+/// sandbox stays safe, but no preview can be opened from the popup.
+#[must_use]
+pub fn popup_check(zenity: bool, desktop: bool) -> Check {
+    let name = "port popup";
+    match (zenity, desktop) {
+        (true, true) => Check::pass(name, "zenity and a desktop: new ports can be offered"),
+        (false, _) => Check::warn(
+            name,
+            "zenity is not installed: new ports are denied, no preview popup",
+            "Install zenity (for example: sudo apt install zenity), or share a port with --publish.",
+        ),
+        (true, false) => Check::warn(
+            name,
+            "no desktop (DISPLAY is not set): new ports are denied, no preview popup",
+            "Run pumpkin-shell from your desktop session, or share a port with --publish.",
+        ),
+    }
+}
+
 /// Counts from scanning the IDE install directory (Phase 3 step 3.8).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IdeScan {
@@ -351,5 +372,14 @@ mod tests {
     #[test]
     fn ide_missing_is_a_warning() {
         assert_eq!(ide_check("/nowhere", None).status, Status::Warn);
+    }
+
+    #[test]
+    fn the_port_popup_needs_zenity_and_a_desktop() {
+        assert_eq!(popup_check(true, true).status, Status::Pass);
+        assert_eq!(popup_check(false, true).status, Status::Warn);
+        assert_eq!(popup_check(true, false).status, Status::Warn);
+        assert_eq!(popup_check(false, false).status, Status::Warn);
+        assert!(popup_check(false, true).fix.is_some());
     }
 }
