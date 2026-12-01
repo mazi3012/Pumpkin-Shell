@@ -76,16 +76,24 @@ As `pks-sandbox`, try to read `C:\Users\<you>\.ssh`. It must be denied.
 
 | Check | Expected | Result | Notes |
 |---|---|---|---|
-| User created, not admin | yes | | |
-| Kiro starts as pks-sandbox | yes | | |
-| Job Object kills children on close | yes | | tool used: |
+| User created, not admin | yes | yes (2026-12-02) | SID S-1-5-21-3432604380-1312673838-929580696-1005. Enabled, password required, member of Users only. Not in Administrators. Created by `scripts/poc/windows-sandbox-user.ps1`, fixed by `windows-sandbox-user-fix.ps1` |
+| Kiro starts as pks-sandbox | yes | yes, from a copy (2026-12-02) | Original install path exits with code 1 before any log is written. A copy at `C:\Users\Public\KiroCopy` starts and runs as pks-sandbox. Sign-in browser does not open (expected, no browser broker yet) |
+| Job Object kills children on close | yes | yes (2026-12-02) | Tool: `scripts/poc/windows-job-launch.ps1` (CreateProcessWithLogonW suspended, AssignProcessToJobObject, KILL_ON_JOB_CLOSE). Closing the launcher killed `cmd` and its child `ping` |
 | Loopback 127.0.0.1:3128 reachable | yes | | |
-| Direct internet from Kiro shell | fails | | |
-| WMI-started process: internet | fails | | |
-| schtasks-started process: internet | fails | | |
+| Direct internet from Kiro shell | fails | no (2026-12-02) | `curl.exe -I https://example.com` returned 200 as pks-sandbox. Expected: the network filter (6.3) is not set up yet |
+| WMI-started process: internet | fails | yes (2026-12-02) | `Win32_Process.Create` child: curl could not connect (`scripts/poc/windows-escape-tests.ps1`) |
+| schtasks-started process: internet | fails | not proven | Task registered (S4U) but never ran: blank last result, no output. Likely cause: pks-sandbox lacks "Log on as a batch job". Needs admin to test |
 | Cleanup removes the scheduled task | yes | | |
-| `.ssh` read as pks-sandbox | denied | | |
+| `.ssh` read as pks-sandbox | denied | partly | `C:\Users\91840\.ssh` does not exist on this machine, so not tested as written. Proxy test on `.aws`: denied. Control on `C:\Users\Public`: listed normally. `cmd` prints "File Not Found" for a denied folder |
 
 ## Findings and open questions
 
-(Write here: what broke, what Kiro needed, which commands were wrong.)
+- `Get-Credential` and `Start-Process -Credential` did not work well here. The Get-Credential dialog could hang unseen, and `Start-Process` returns no process handle for another user's process, so it cannot be put in a job. The launcher uses `CreateProcessWithLogonW` instead, which returns a full-access handle.
+- `CreateProcessWithLogonW` returned error 3 (path not found) when the application path was left empty. Passing the full path to `cmd.exe` fixed it.
+- Setting the desktop to `WinSta0\Default` made the program fail at start with `0xC0000142` (DLL init failed). Leaving the desktop empty fixed it.
+- A `runas /profile` run created `C:\Users\pks-sandbox`. This did not fix the error 3, so the profile was not the cause.
+- Closing the launcher kills the job. Process tree checked: `cmd` and its child `ping`.
+- Scheduled-task escape check: not proven. Findings in order: (1) a task registered as interactive-only, which `schtasks` allows, never ran; (2) a task registered with `/np` or the PowerShell cmdlets failed with "Access denied" from the sandbox user; (3) the same registration failed from an admin window too. A batch-logon right was granted to `pks-sandbox` during the attempt (`scripts/poc/windows-batch-logon-right.ps1`). It did not help. It was removed on 2026-12-02 with `-Remove`, and the removal was verified in the security policy. The check moves to Phase 16, where a service owns task registration and cleanup.
+- Firewall: rules `PKS sandbox block outbound IPv4` and `IPv6` (`scripts/poc/windows-network-rules.ps1`). Remove with `-Remove`.
+- Kiro: the original install under the user profile exits with code 1 before writing a log. A copy under `C:\Users\Public\KiroCopy` runs as `pks-sandbox`. Cause of the original failure not found.
+- Open: the Windows Firewall rule for `-LocalUser` must allow only 127.0.0.1 on the proxy port. Check the current Microsoft docs before using it.
