@@ -110,7 +110,7 @@ pub fn run(ide: Ide, repo: &Path, publish: &[u16], prompt: bool) -> ExitCode {
 
     // Published ports (FR-PUB): each host port is passed to the in-sandbox agent.
     for &port in publish {
-        let listener = match std::net::TcpListener::bind(("127.0.0.1", port)) {
+        let listener = match share_bind(port) {
             Ok(listener) => listener,
             Err(error) => {
                 return setup(format!(
@@ -550,6 +550,26 @@ fn close_share(ctx: &SharingContext, port: u16) {
     }
 }
 
+/// Title of the port popup and of its notices.
+#[cfg(target_os = "linux")]
+const POPUP_TITLE: &str = "Pumpkin-Shell: local preview";
+
+/// The text of the port popup. It is built only from the port number, which
+/// the host reads from the sandbox's listen table. Nothing the sandbox writes
+/// to a file or a name reaches it (PRD FR-PUB).
+#[cfg(target_os = "linux")]
+fn popup_text(port: u16) -> String {
+    format!("Your app started a local preview on port {port}. Open it?")
+}
+
+/// Binds the host side of a share. Always the loopback address: a share is
+/// never reachable from another computer, whatever address the sandbox
+/// server bound to (PRD FR-PUB).
+#[cfg(target_os = "linux")]
+fn share_bind(port: u16) -> std::io::Result<std::net::TcpListener> {
+    std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port))
+}
+
 /// Asks the user about one port. Open Preview shares it at once, with no
 /// restart. Anything else is a denial: closing the popup, timing out, or no
 /// desktop. Each outcome goes to the signed log.
@@ -557,8 +577,8 @@ fn close_share(ctx: &SharingContext, port: u16) {
 fn ask_and_share(port: u16, ctx: &SharingContext) {
     use pks_detect::ports::Outcome;
     use std::sync::atomic::Ordering;
-    let title = "Pumpkin-Shell: local preview";
-    let text = format!("Your app started a local preview on port {port}. Open it?");
+    let title = POPUP_TITLE;
+    let text = popup_text(port);
     let chosen = crate::ask::choose(ctx.display.clone(), title, &text, &["Open Preview", "Deny"]);
     let resolve = |outcome| {
         if let Ok(mut book) = ctx.book.lock() {
@@ -578,7 +598,7 @@ fn ask_and_share(port: u16, ctx: &SharingContext) {
         record("gone");
         return;
     }
-    let listener = match std::net::TcpListener::bind(("127.0.0.1", port)) {
+    let listener = match share_bind(port) {
         Ok(listener) => listener,
         Err(error) => {
             resolve(Outcome::Denied);
@@ -1585,5 +1605,95 @@ mod sharing_tests {
         assert!(TcpStream::connect(("127.0.0.1", port)).is_err());
         // Nothing can register a share after the session is over.
         assert!(ctx.shares.lock().unwrap().is_none());
+    }
+
+    /// A port nobody is using on this computer, found by binding port 0 and releasing it.
+    fn free_port() -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        port
+    }
+
+    /// PRD FR-PUB: a sandbox process cannot open a host port by itself. A port
+    /// that starts listening in the sandbox is queued for a popup and nothing
+    /// else: no host listener exists until the user approves it.
+    #[test]
+    fn a_sandbox_process_cannot_open_a_host_port_by_itself() {
+        let ctx = context();
+        let (queue, requests) = mpsc::channel();
+        let port = free_port();
+        ports_changed(&opened(&[port]), &ctx, &queue, &[]);
+        assert_eq!(requests.try_recv(), Ok(port), "the port was not queued");
+        assert!(
+            TcpStream::connect(("127.0.0.1", port)).is_err(),
+            "a host port opened without an approval"
+        );
+        assert!(ctx.shares.lock().unwrap().as_ref().unwrap().is_empty());
+    }
+
+    /// PRD FR-PUB: the host side of a share is loopback only. A sandbox server
+    /// bound to 0.0.0.0 is still reachable from the host only as 127.0.0.1, and
+    /// the share is refused on the machine's own network address.
+    #[test]
+    fn an_approved_share_listens_on_loopback_only() {
+        let port = free_port();
+        let listener = share_bind(port).unwrap();
+        let bound = listener.local_addr().unwrap();
+        assert_eq!(
+            bound.ip(),
+            std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
+        );
+        // The address this machine uses for outside traffic, if it has one.
+        let outside = std::net::UdpSocket::bind("0.0.0.0:0")
+            .and_then(|socket| {
+                socket.connect("192.0.2.1:9")?;
+                socket.local_addr()
+            })
+            .map(|addr| addr.ip());
+        if let Ok(ip) = outside
+            && !ip.is_loopback()
+            && !ip.is_unspecified()
+        {
+            assert!(
+                TcpStream::connect((ip, port)).is_err(),
+                "the share answered on {ip}, not only on 127.0.0.1"
+            );
+        }
+        drop(listener);
+    }
+
+    /// PRD FR-PUB: each port needs its own approval. Approving one port does
+    /// not share another that starts at the same time.
+    #[test]
+    fn a_second_port_needs_its_own_approval() {
+        let ctx = context();
+        let (queue, requests) = mpsc::channel();
+        {
+            let mut book = ctx.book.lock().unwrap();
+            assert_eq!(book.consider(4300), pks_detect::ports::Verdict::Ask);
+            book.resolve(4300, Outcome::Shared);
+        }
+        ports_changed(&opened(&[4300, 4301]), &ctx, &queue, &[]);
+        let queued: Vec<u16> = requests.try_iter().collect();
+        assert_eq!(queued, vec![4301], "approval of 4300 must not cover 4301");
+    }
+
+    /// PRD FR-PUB: the popup shows only the port number. The text is built from
+    /// a number, so a name the sandbox chooses cannot change what the user reads.
+    #[test]
+    fn the_popup_text_is_built_from_the_port_number_only() {
+        assert_eq!(
+            popup_text(3000),
+            "Your app started a local preview on port 3000. Open it?"
+        );
+        for port in [1024, 3000, 8080, 65535] {
+            let text = popup_text(port);
+            assert!(
+                text.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || " .?".contains(c)),
+                "unexpected character in {text:?}"
+            );
+        }
     }
 }

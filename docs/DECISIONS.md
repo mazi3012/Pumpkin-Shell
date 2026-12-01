@@ -172,6 +172,8 @@ Record every product or architecture decision here with a date. Never delete ent
 
 | 2026-12-01 | **Phase 20.7: browser advice in the README.** The profile command uses `--user-data-dir` with a new temporary folder, and it was run here with Google Chrome against a local server. The Chromium man page documents `--user-data-dir` and `--app=URL`. `--app` was not used in the README because it could not be checked on a screen here. The README no longer says the banner lists popup shares: the banner prints once at startup, so popup shares appear as terminal lines and in the dashboard | Accurate, tested advice; no unverified flags |
 
+| 2026-12-01 | **Phase 20.8: security tests for the popup path.** Two small functions were pulled out of the launcher so the tests call the real code: `share_bind` (always binds 127.0.0.1) and `popup_text` (built from the port number only). The four tests use real host sockets and the real share code. Two deliberate breaks were caught (share bound to 0.0.0.0; host listener opened on detection), and the source was restored and checked. Not covered by a test: the zenity call itself, and what happens when a popup is open at session end (known limit, see 20.3a) | The step's four security claims each have a test that fails when the claim is broken |
+
 ## Assumed defaults (not yet confirmed by user)
 
 | Topic | Default |
