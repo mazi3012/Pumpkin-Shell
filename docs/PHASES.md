@@ -27,7 +27,7 @@ Ordered roadmap for building v1.0. Work one phase at a time, in number order. A 
 | 15 | Linux exec/connect auditing | T13 | Linux | | done (PR #14 merged; scenarios 7 and 9 tests, fail-closed tests; first real Kiro check 2026-11-22) |
 | 16 | Windows enforcement | T14 | Windows | | deferred: after first release |
 | 17 | Windows parity | T15 | Windows | | deferred: after first release |
-| 18 | v1.0 release (first release: Linux, Kiro) | T16 | Linux | **v1.0** | in-progress (branch `phase-18-release`) |
+| 18 | v1.0 release (first release: Linux, Kiro) | T16 | Linux | **v1.0** | released as v1.0.0 (PR #16 merged 2026-11-22); Latest is v1.0.4 (2026-11-23). Corpus v1 32/32 passed 2026-12-01. Open: the done-when install check on Ubuntu 24.04 (under 5 minutes) is not verified |
 | 19 | Local dashboard (after first release) | FR-DASH | Linux | | done (Pumpkin-Shell Watch; tests and screenshot 2026-11-22) |
 | 20 | Publish a sandbox port to the host (after 1.0.3) | FR-PUB | Linux | | in-review: all steps built; PR for 20.8 open |
 

@@ -56,7 +56,7 @@ the layout: the ID in the first column and the test name in the last.
 Run `scripts/escape-corpus.sh`. The last line reports `N/N passed`. A row that
 fails makes the script exit 1.
 
-Result for corpus v1: see the release notes.
+Result for corpus v1: **32/32 passed** on 2026-12-01, on this machine (Linux Mint 22.3, kernel 7.0, bwrap 0.9.0), run with `scripts/escape-corpus.sh` on `main` at 77ca8d3 (PR #29 merge).
 
 ## Known gaps
 
