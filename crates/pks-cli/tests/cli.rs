@@ -88,6 +88,13 @@ fn kiro_help_lists_the_publish_flag() {
     assert!(stdout.contains("--publish"), "{stdout}");
 }
 
+#[test]
+fn kiro_help_lists_the_flag_that_turns_the_port_popup_off() {
+    let out = run(&["kiro", "--help"]).unwrap();
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("--no-publish-prompt"), "{stdout}");
+}
+
 // The check runs in the Linux launch path. Windows stops earlier, with its own message.
 #[cfg(target_os = "linux")]
 #[test]
