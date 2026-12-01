@@ -76,7 +76,7 @@ As `pks-sandbox`, try to read `C:\Users\<you>\.ssh`. It must be denied.
 
 | Check | Expected | Result | Notes |
 |---|---|---|---|
-| User created, not admin | yes | | |
+| User created, not admin | yes | yes (2026-12-02) | SID S-1-5-21-3432604380-1312673838-929580696-1005. Enabled, password required, member of Users only. Not in Administrators. Created by `scripts/poc/windows-sandbox-user.ps1`, fixed by `windows-sandbox-user-fix.ps1` |
 | Kiro starts as pks-sandbox | yes | | |
 | Job Object kills children on close | yes | | tool used: |
 | Loopback 127.0.0.1:3128 reachable | yes | | |
