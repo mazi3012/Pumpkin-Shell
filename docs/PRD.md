@@ -215,8 +215,11 @@ The shared Rust core holds the proxy, mirror, detection engine, log, policy, bro
 ### FR-PUB: Publishing a port from the sandbox (added 2026-11-23, after 1.0.3)
 - A server the IDE or agent starts on `127.0.0.1` inside the sandbox is not reachable from the host by default. This is intended.
 - The host relay listens only on host `127.0.0.1`, never `0.0.0.0`, and forwards only to the approved port on sandbox `127.0.0.1`.
-- Two ways to share a port: `pumpkin-shell kiro <path> --publish <port>` (no prompt), or a prompt when the sandbox starts listening on a port, with the choices once, session, or deny. The prompt default is deny.
-- The monitor watches `bind` on the sandbox side (seccomp notify, like `connect`). If that watch is not available on the kernel, sharing is off unless `--publish` is given, and `doctor` reports it.
+- Two ways to share a port: `pumpkin-shell kiro <path> --publish <port>` (no prompt), or a prompt when the sandbox starts listening on a port, with the choices Open Preview or Deny. The prompt default is Deny. Its wording is plain: "Your app started a local preview on port <port>. Open it?"
+- Detection of a listening port (2026-11-24 decision): the host supervisor polls the sandbox's TCP listen table (`/proc/<pid>/net/tcp` for processes in the sandbox) every 2 seconds. This replaces seccomp notify for `bind`, which is not built yet. A port that opens and closes within one poll interval is not offered. Polling never opens a port; only the user's Open Preview does. The seccomp `bind` watch stays a possible later hardening step (DECISIONS 2026-11-24).
+- The prompt is shown with zenity on the host. The port is accepted only as an integer from 1024 to 65535 and is shown as a number, never as text from the sandbox.
+- Open Preview starts the host relay at once, without restarting the session. Each port needs its own approval.
+- The host relay for a port is closed when the session ends, or when the user stops that share.
 - A share ends when the session ends. Each share, denial and close is written to the signed log (`layer = "pub"`).
 - The banner and the dashboard show the active shares.
 - Documented risk: any program on this computer can reach a shared port while it is open. A page served by the app runs in the host browser and can probe other `localhost` services. The README recommends a separate browser profile for shared apps.
