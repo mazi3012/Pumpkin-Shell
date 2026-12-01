@@ -8,6 +8,7 @@
 
 pub mod monitor;
 pub mod notify;
+pub mod ports;
 pub mod session;
 
 pub use notify::Notifier;

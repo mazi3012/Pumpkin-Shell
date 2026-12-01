@@ -29,7 +29,7 @@ Ordered roadmap for building v1.0. Work one phase at a time, in number order. A 
 | 17 | Windows parity | T15 | Windows | | deferred: after first release |
 | 18 | v1.0 release (first release: Linux, Kiro) | T16 | Linux | **v1.0** | in-progress (branch `phase-18-release`) |
 | 19 | Local dashboard (after first release) | FR-DASH | Linux | | done (Pumpkin-Shell Watch; tests and screenshot 2026-11-22) |
-| 20 | Publish a sandbox port to the host (after 1.0.3) | FR-PUB | Linux | | in-progress: `--publish` built (1.0.4); prompt on bind (20.1, 20.3) and doctor check (20.6) not built |
+| 20 | Publish a sandbox port to the host (after 1.0.3) | FR-PUB | Linux | | in-progress: `--publish` built (1.0.4); port detection by polling (20.1) built, popup (20.3) and doctor check (20.6) not built |
 
 **First-release scope (set 2026-11-21, see DECISIONS.md):** Linux and Kiro only. Phases 6, 13, 16 and 17 are deferred until after the first release. Phase 6 keeps its number, and it is out of order on purpose. The PRD runs the Windows proof of concept early, so the design can change before anything depends on it. Nothing in the first release waits on Phase 6.
 
@@ -434,14 +434,15 @@ Extra, not in the original list: clipboard copy out and paste in, each after a d
 
 **Blocked by:** none. Approved 2026-11-23.
 
-**Status (1.0.4):** 20.2, 20.4 and the log and banner parts of 20.5 are built and tested, including a real sandbox test (a server inside the sandbox answers a host connection through the published port). Not built: 20.1 and 20.3 (prompt when the sandbox binds a port; needs `bind` in seccomp notify), 20.5 dashboard list of shares, and 20.6 doctor check.
+**Status (1.0.4):** 20.2, 20.4 and the log and banner parts of 20.5 are built and tested, including a real sandbox test (a server inside the sandbox answers a host connection through the published port). 20.1 detection by polling is built and tested (`pks-detect::ports`), but not yet wired into the launcher; wiring comes with 20.3. Not built: 20.3 (zenity popup), 20.5 dashboard list of shares, 20.6 doctor check, and 20.8 popup security tests. Status: `in-progress` on branch `phase-20-publish-prompt`.
 
-20.1. Seccomp notify for `bind` on the sandbox side, reporting the port and address. Test: a bind inside the sandbox is seen on the host.
+20.1. Port detection by polling. The host supervisor reads the sandbox's TCP listen table every 2 seconds (`/proc/<pid>/net/tcp` for processes in the sandbox) and reports new loopback listeners. Test: a server started in the sandbox is reported within 3 seconds; a port that is closed before the next poll is not reported; no port is opened by detection alone. Seccomp `bind` notify is not built in this phase (DECISIONS 2026-11-24).
 20.2. `--publish <port>` on `kiro` and `ide`. The host relay listens on host `127.0.0.1:<port>` only, and forwards to sandbox `127.0.0.1:<port>` through the existing relay socket. Test: a request to the host port reaches a server in the sandbox; a request to any other port is refused.
-20.3. Prompt for an unpublished bind: once, session, deny (default deny). Test: deny leaves the port closed; session keeps it open until exit.
+20.3. Popup for a detected port (zenity, host side): "Your app started a local preview on port <port>. Open it?" with Open Preview and Deny (default Deny). Open Preview starts the relay at once, with no restart. Test: Deny leaves the port closed; Open Preview makes the port reachable from the host within 1 second; closing the popup counts as Deny; the port number is validated (integer, 1024 to 65535) before it is shown or used.
 20.4. Close shares at session end. Test: the host port is closed after the session.
 20.5. Log entries (`layer = "pub"`) and display in the banner and dashboard. Test: `log verify` passes; the dashboard lists the share.
 20.6. `doctor` reports whether bind notify is available. Test: unit test on the check.
 20.7. README: how to share a port, and the browser-profile advice.
+20.8. Security tests for the popup path: a sandbox process cannot open a host port by itself; a port the sandbox binds to 0.0.0.0 is still relayed only to host 127.0.0.1; a second port needs its own approval; a sandbox process that writes a fake port name into a file does not change what the popup shows.
 
 **Done when:** a game started by the agent in the sandbox opens at `http://127.0.0.1:<port>/` on the host after approval, nothing else is reachable, and the share ends with the session.
