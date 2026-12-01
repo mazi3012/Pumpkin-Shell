@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.0.5 - 2026-12-01
+### Added
+- Port popup. When a program the agent starts inside the sandbox opens a local
+  port, a desktop popup asks "Open Preview" or "Deny". Deny is the default. Open
+  Preview shares that port with this computer at `http://127.0.0.1:<PORT>/`, with
+  no restart. Only programs started from a shell inside the sandbox are offered.
+- `--no-publish-prompt` on `kiro` and `ide` turns the popup off. `--publish`
+  still works.
+- Shares are listed in each session on the dashboard (ports and their state), and
+  each share opening or closing prints a line in the terminal.
+- `pumpkin-shell doctor` reports whether the popup can work: zenity and a desktop.
+- README: how to share a port, the popup's limits, and a separate browser profile
+  for shared apps.
+### Security
+- A share closes when its server stops. A server that starts again on that port
+  is asked about again.
+- A port the user denied is not offered again in the same session. A session
+  shows at most 8 popups, one at a time.
+- The host side of a share listens on 127.0.0.1 only.
+### Fixed
+- Sandbox listeners are found in the sandbox's own network namespace. Before,
+  they were looked up in the host's namespace, so no popup appeared.
+
+
 ## 1.0.4 - 2026-11-23
 
 ### Added
