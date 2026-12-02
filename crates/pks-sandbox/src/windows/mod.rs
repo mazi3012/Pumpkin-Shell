@@ -11,6 +11,7 @@ pub mod grant_log;
 pub mod network;
 pub mod owner;
 pub mod pipe;
+pub mod processes;
 pub mod protected;
 pub mod repo;
 pub mod service;

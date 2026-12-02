@@ -216,3 +216,11 @@ Record every product or architecture decision here with a date. Never delete ent
 - **Test:** `crates/pks-sandbox/tests/windows_network.rs` runs elevated as the sandbox account, with a control for each probe made before the filters and as the owner.
 - **Not done in 16.5:** the PRD says each blocked attempt raises NET-DIRECT-CONNECT. That needs WFP audit events, and it is not built. The Phase 6 firewall rules are still in place until the cleanup commit.
 - **Unverified:** whether a sandbox process resolves names through the DNS client service (not the account's own socket). If it does, the block on the account does not stop resolution in that path. Not tested.
+
+## 2026-12-02: Phase 16b step 16.6, process cleanup at session end
+
+- **Why not only the Job Object:** a process started outside the job (WMI, COM, Task Scheduler, PRD §1 row 10) is not in it. So the session end lists every process and ends each one whose token belongs to the sandbox account (`windows/processes.rs`, `kill_account_processes`).
+- **Match:** the primary token's user SID, compared with `EqualSid`. Processes that cannot be opened (the System process, protected processes, processes that exited) are skipped. A process that cannot be ended is an error.
+- **Passes:** up to 5 passes, so a process started during one pass is ended by the next. If processes keep appearing, the call fails.
+- **Test:** `tests/windows_processes.rs`, elevated. A `ping` runs as the sandbox account (CreateProcessWithLogonW), a `ping` runs as the owner as a control. The sandbox process ends with exit code 1 and the owner's keeps running.
+- **Not done in 16.6:** the scheduled-task and Run-key cleanup, and the scheduled-task internet check. Those need the Task Scheduler API and are still open. The session start and end calls that run this function come in 16.7.
