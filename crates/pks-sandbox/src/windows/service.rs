@@ -12,7 +12,7 @@ use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -30,6 +30,7 @@ use ::windows::Win32::System::Services::{
 use ::windows::core::{PCWSTR, PWSTR};
 
 use super::account::{self, AccountError};
+use super::pipe;
 
 /// The name the installed service is registered under.
 pub const SERVICE_NAME: &str = "PumpkinShellService";
@@ -89,19 +90,20 @@ pub enum ServiceError {
     Account(#[from] AccountError),
 }
 
-/// Registers the service. `binary` must be under the Program Files folder, and the
-/// service runs `binary windows service-host --name <name>`.
+/// Registers the service. `binary` must be under the Program Files folder. The service
+/// runs `binary windows service-host --name <name> --owner-sid <sid>`, and `owner_sid`
+/// is the only account besides SYSTEM and administrators allowed to use the request pipe.
 ///
 /// # Errors
 /// Fails when not elevated, when the binary is not protected, when the service
 /// exists, or when the Service Control Manager refuses the request.
-pub fn install(name: &str, binary: &Path) -> Result<(), ServiceError> {
+pub fn install(name: &str, binary: &Path, owner_sid: &str) -> Result<(), ServiceError> {
     require_elevated()?;
     let binary = protected_binary(binary)?;
     let scm = open_scm(SC_MANAGER_CREATE_SERVICE)?;
 
     let command = format!(
-        "\"{}\" windows service-host --name {name}",
+        "\"{}\" windows service-host --name {name} --owner-sid {owner_sid}",
         binary.display()
     );
     let service_wide = wide(name);
@@ -223,8 +225,14 @@ pub fn state(name: &str) -> Result<ServiceState, ServiceError> {
 ///
 /// # Errors
 /// Fails when the program was not started by the Service Control Manager.
-pub fn run_host(name: &str) -> Result<(), ServiceError> {
+pub fn run_host(name: &str, owner_sid: &str) -> Result<(), ServiceError> {
     let name_wide = wide(name);
+    if OWNER_SID.set(owner_sid.to_owned()).is_err() {
+        return Err(ServiceError::Api {
+            context: "service host",
+            message: "already started in this process".to_owned(),
+        });
+    }
     if HOST_NAME.set(name_wide).is_err() {
         return Err(ServiceError::Api {
             context: "service host",
@@ -254,6 +262,14 @@ pub fn run_host(name: &str) -> Result<(), ServiceError> {
 }
 
 static HOST_NAME: OnceLock<Vec<u16>> = OnceLock::new();
+/// The SID text of the account allowed to use the request pipe.
+static OWNER_SID: OnceLock<String> = OnceLock::new();
+/// Set when the service is stopping: the pipe loop then ends after its next request.
+static STOPPING: AtomicBool = AtomicBool::new(false);
+/// Pause between pipe attempts after an error, so a fault cannot spin the CPU.
+const PIPE_RETRY: Duration = Duration::from_secs(1);
+/// Longest time the stop waits for the pipe loop to finish.
+const PIPE_STOP_TRIES: u32 = 50;
 static STOP_SENDER: OnceLock<mpsc::Sender<()>> = OnceLock::new();
 static STATUS_HANDLE: AtomicUsize = AtomicUsize::new(0);
 
@@ -273,10 +289,38 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
     };
     STATUS_HANDLE.store(handle.0 as usize, Ordering::SeqCst);
     report(SERVICE_START_PENDING, 0);
+    let Some(owner) = OWNER_SID.get().cloned() else {
+        report(SERVICE_STOPPED, 0);
+        return;
+    };
+    let serving = std::thread::spawn(move || pipe_loop(&owner));
     report(SERVICE_RUNNING, SERVICE_ACCEPT_STOP);
     let _ = receiver.recv();
     report(SERVICE_STOP_PENDING, 0);
+    stop_pipe_loop(&serving);
     report(SERVICE_STOPPED, 0);
+}
+
+/// Serves requests until the service stops.
+fn pipe_loop(owner: &str) {
+    while !STOPPING.load(Ordering::SeqCst) {
+        if pipe::serve_one(owner).is_err() {
+            std::thread::sleep(PIPE_RETRY);
+        }
+    }
+}
+
+/// Ends the pipe loop. The loop waits inside the pipe for a client, so a last request
+/// is sent to wake it, and the request is answered with an error that is ignored.
+fn stop_pipe_loop(serving: &std::thread::JoinHandle<()>) {
+    STOPPING.store(true, Ordering::SeqCst);
+    for _ in 0..PIPE_STOP_TRIES {
+        if serving.is_finished() {
+            break;
+        }
+        let _ = pipe::send("STOP");
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 /// Answers the Service Control Manager. Only the stop request is handled.

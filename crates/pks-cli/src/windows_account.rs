@@ -26,6 +26,9 @@ pub enum WindowsCommand {
         /// Service name to serve.
         #[arg(long)]
         name: String,
+        /// SID text of the account allowed to use the request pipe.
+        #[arg(long)]
+        owner_sid: String,
     },
 }
 
@@ -48,13 +51,15 @@ pub fn run(command: WindowsCommand) -> ExitCode {
         WindowsCommand::Install => report(account::create(SANDBOX_ACCOUNT), "created"),
         WindowsCommand::Uninstall => report(account::remove(SANDBOX_ACCOUNT), "removed"),
         WindowsCommand::Service { command } => run_service(command),
-        WindowsCommand::ServiceHost { name } => match service::run_host(&name) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(error) => {
-                eprintln!("pumpkin-shell windows: {error}");
-                ExitCode::from(2)
+        WindowsCommand::ServiceHost { name, owner_sid } => {
+            match service::run_host(&name, &owner_sid) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("pumpkin-shell windows: {error}");
+                    ExitCode::from(2)
+                }
             }
-        },
+        }
     }
 }
 
@@ -123,7 +128,8 @@ fn install_service() -> Result<PathBuf, ServiceError> {
         context: "copy the program to Program Files",
         message: error.to_string(),
     })?;
-    service::install(SERVICE_NAME, &target)?;
+    let owner = account::current_user_sid()?;
+    service::install(SERVICE_NAME, &target, &owner)?;
     Ok(folder)
 }
 

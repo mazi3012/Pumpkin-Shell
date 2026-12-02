@@ -6,6 +6,8 @@
 
 use std::path::{Path, PathBuf};
 
+use pks_sandbox::windows::account;
+use pks_sandbox::windows::pipe;
 use pks_sandbox::windows::service::{self, ServiceError, ServiceState};
 
 /// A random service name and Program Files folder, removed when the test ends.
@@ -61,6 +63,15 @@ impl Drop for Fixture {
     }
 }
 
+/// Removes a folder when the test ends, even after a failed assertion.
+struct RemoveOnDrop(PathBuf);
+
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 fn require_administrator() {
     let elevated = match pks_sandbox::windows::account::is_elevated() {
         Ok(value) => value,
@@ -78,7 +89,8 @@ fn a_program_outside_program_files_is_refused() {
     let fixture = Fixture::new();
     let outside: &Path = Path::new(env!("CARGO_BIN_EXE_pumpkin-shell"));
 
-    let result = service::install(&fixture.name, outside);
+    let owner = account::current_user_sid().expect("read the owner SID");
+    let result = service::install(&fixture.name, outside, &owner);
     assert!(
         matches!(result, Err(ServiceError::NotProtected(_))),
         "a program in the build folder must not run as LocalSystem: {result:?}"
@@ -96,7 +108,8 @@ fn a_protected_service_installs_starts_stops_and_uninstalls() {
     let fixture = Fixture::new();
     let binary = fixture.protected_copy();
 
-    service::install(&fixture.name, &binary).expect("install from Program Files");
+    let owner = account::current_user_sid().expect("read the owner SID");
+    service::install(&fixture.name, &binary, &owner).expect("install from Program Files");
     assert_eq!(
         service::state(&fixture.name).expect("query the state"),
         ServiceState::Stopped
@@ -104,7 +117,7 @@ fn a_protected_service_installs_starts_stops_and_uninstalls() {
 
     assert!(
         matches!(
-            service::install(&fixture.name, &binary),
+            service::install(&fixture.name, &binary, &owner),
             Err(ServiceError::Exists(_))
         ),
         "a second install must be refused"
@@ -115,6 +128,26 @@ fn a_protected_service_installs_starts_stops_and_uninstalls() {
         service::state(&fixture.name).expect("query the state"),
         ServiceState::Running
     );
+
+    // The running service answers the request pipe: a grant and a revoke on a
+    // throwaway folder, sent by the owner account.
+    let work = std::env::temp_dir().join(format!("pks-svc-repo-{}", fixture.name));
+    std::fs::create_dir_all(&work).expect("create the repo folder");
+    let _work_guard = RemoveOnDrop(work.clone());
+    let granted = pipe::send(&format!("GRANT {}", work.display())).expect("send a grant");
+    assert_eq!(granted, "OK", "the running service should apply the grant");
+    let listing = std::process::Command::new("icacls")
+        .arg(&work)
+        .output()
+        .expect("run icacls");
+    assert!(
+        String::from_utf8_lossy(&listing.stdout)
+            .to_ascii_lowercase()
+            .contains("pks-sandbox:(oi)(ci)"),
+        "the sandbox account should have an entry after the grant"
+    );
+    let revoked = pipe::send(&format!("REVOKE {}", work.display())).expect("send a revoke");
+    assert_eq!(revoked, "OK", "the running service should apply the revoke");
 
     service::stop(&fixture.name).expect("stop the service");
     assert_eq!(
