@@ -11,6 +11,19 @@ repository.workspace = true
 [dependencies]
 thiserror.workspace = true
 
+# Windows only: the sandbox user and its password (Phase 16a). The `windows`
+# crate was vetted in DECISIONS (2026-12-02, step 16.1). Features are the ones
+# verified on docs.rs for windows 0.101.0.
+[target.'cfg(windows)'.dependencies]
+getrandom.workspace = true
+windows = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_NetManagement",
+    "Win32_Security",
+    "Win32_Security_Authentication_Identity",
+    "Win32_System_Threading",
+] }
+
 # Linux only: bubblewrap, Xephyr, Landlock and seccomp (PRD §6.1).
 [target.'cfg(target_os = "linux")'.dependencies]
 getrandom.workspace = true

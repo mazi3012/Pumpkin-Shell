@@ -372,6 +372,8 @@ Extra, not in the original list: clipboard copy out and paste in, each after a d
 
 **Done when:** `pumpkin-shell ide kiro .` works on Windows, the escape checks of 16.4 to 16.6 pass, and PRD scenario 10 passes.
 
+**Progress (16a):** 16.0 done (plan, DECISIONS). 16.1 done (crate vetted). 16.2 done (sandbox account: `crates/pks-sandbox/src/windows/account.rs`, `pumpkin-shell windows install|uninstall`; tests pass elevated; see DECISIONS 2026-12-02). 16.3 and 16.4 are open. PR 1 opens after 16.4.
+
 **Split (user decision 2026-12-02, PRD §12 rows 14a and 14b):**
 - **Phase 16a, PR 1 of 2** (branch `phase-16a-windows-service`): steps 16.0 to 16.4. Sandbox user and service, repo access, protected paths. Done when the repo is writable only during a session, protected paths are read-only to `pks-sandbox`, and install and uninstall repeat safely.
 - **Phase 16b, PR 2 of 2** (branch `phase-16b-windows-kiro`, cut from `main` after PR 1 merges): steps 16.5 to 16.8. Network, process lifetime and escapes, Kiro on Windows, `doctor`. Done when `pumpkin-shell ide kiro .` works on Windows and PRD scenario 10 passes.
