@@ -27,6 +27,8 @@ use ::windows::Win32::System::Pipes::{
 use ::windows::core::PCWSTR;
 
 use super::account::{self, AccountError};
+use super::grant_log::GrantLog;
+use super::owner;
 use super::protected;
 use super::repo::{self, RepoError};
 
@@ -141,11 +143,22 @@ fn plain(path: &Path) -> PathBuf {
 }
 
 /// Carries out a request and returns the reply line (without a newline).
-pub fn handle(request: Request) -> String {
-    let account = account::SANDBOX_ACCOUNT;
+///
+/// A grant is recorded before it is applied, so a crash in between is repaired at the
+/// next service start. A revoke resets the ownership of files the sandbox created, and
+/// then drops the record.
+pub fn handle(request: Request, log: &GrantLog, owner_sid: &str) -> String {
     let result = match &request {
-        Request::Grant(folder) => grant_with_protection(folder, account),
-        Request::Revoke(folder) => revoke_with_protection(folder, account),
+        Request::Grant(folder) => log
+            .record(folder)
+            .map_err(|e| PipeError::Api {
+                context: "record the grant",
+                message: e.to_string(),
+            })
+            .and_then(|()| {
+                grant_with_protection(folder, account::SANDBOX_ACCOUNT).map_err(PipeError::from)
+            }),
+        Request::Revoke(folder) => revoke_and_reset(folder, log, owner_sid),
     };
     match result {
         Ok(()) => "OK".to_owned(),
@@ -162,7 +175,17 @@ fn grant_with_protection(folder: &Path, account: &str) -> Result<(), RepoError> 
     Ok(())
 }
 
-/// Removes the protected-path denies and the folder grant.
+/// Removes the protected-path denies and the folder grant, gives the sandbox account's
+/// files back to the owner, and drops the record.
+fn revoke_and_reset(folder: &Path, log: &GrantLog, owner_sid: &str) -> Result<(), PipeError> {
+    revoke_with_protection(folder, account::SANDBOX_ACCOUNT)?;
+    reset_for_sandbox(folder, owner_sid)?;
+    log.remove(folder).map_err(|e| PipeError::Api {
+        context: "remove the grant record",
+        message: e.to_string(),
+    })
+}
+
 fn revoke_with_protection(folder: &Path, account: &str) -> Result<(), RepoError> {
     for path in protected::existing(folder) {
         repo::revoke(&path, account)?;
@@ -170,6 +193,32 @@ fn revoke_with_protection(folder: &Path, account: &str) -> Result<(), RepoError>
     repo::revoke(folder, account)
 }
 
+fn reset_for_sandbox(folder: &Path, owner_sid: &str) -> Result<(), PipeError> {
+    let sandbox = account::lookup_account_sid(account::SANDBOX_ACCOUNT)?
+        .ok_or_else(|| PipeError::BadRequest("the sandbox account does not exist".to_owned()))?;
+    owner::reset_owner(folder, &sandbox, owner_sid).map_err(|e| PipeError::Api {
+        context: "reset the owner",
+        message: e.to_string(),
+    })
+}
+
+/// Undoes grants left behind by a stopped service or a crash. Called at service start.
+/// A folder whose repair fails stays on the record, so the next start tries again.
+///
+/// # Errors
+/// Fails only when the record itself cannot be read.
+pub fn repair(log: &GrantLog, owner_sid: &str) -> Result<usize, PipeError> {
+    let mut repaired = 0;
+    for folder in log.list().map_err(|e| PipeError::Api {
+        context: "read the grant record",
+        message: e.to_string(),
+    })? {
+        if revoke_and_reset(&folder, log, owner_sid).is_ok() {
+            repaired += 1;
+        }
+    }
+    Ok(repaired)
+}
 fn one_line(text: &str) -> String {
     text.chars()
         .map(|c| if c.is_control() { ' ' } else { c })
@@ -183,7 +232,7 @@ fn one_line(text: &str) -> String {
 ///
 /// # Errors
 /// Fails when the pipe cannot be created or the client cannot be served.
-pub fn serve_one(owner_sid: &str) -> Result<String, PipeError> {
+pub fn serve_one(owner_sid: &str, log: &GrantLog) -> Result<String, PipeError> {
     let pipe = create_pipe(owner_sid)?;
     // SAFETY: `pipe` is a valid server handle. ConnectNamedPipe waits for one client.
     let connected = unsafe { ConnectNamedPipe(pipe.0, None) };
@@ -197,7 +246,7 @@ pub fn serve_one(owner_sid: &str) -> Result<String, PipeError> {
     }
     let line = read_line(pipe.0)?;
     let reply = match parse_request(&line) {
-        Ok(request) => handle(request),
+        Ok(request) => handle(request, log, owner_sid),
         Err(error) => format!("ERR {}", one_line(&error.to_string())),
     };
     write_all(pipe.0, format!("{reply}\n").as_bytes())?;

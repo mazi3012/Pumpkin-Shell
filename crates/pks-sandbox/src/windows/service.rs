@@ -30,6 +30,7 @@ use ::windows::Win32::System::Services::{
 use ::windows::core::{PCWSTR, PWSTR};
 
 use super::account::{self, AccountError};
+use super::grant_log::GrantLog;
 use super::pipe;
 
 /// The name the installed service is registered under.
@@ -293,7 +294,16 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
         report(SERVICE_STOPPED, 0);
         return;
     };
-    let serving = std::thread::spawn(move || pipe_loop(&owner));
+    let log = match GrantLog::beside_binary() {
+        Ok(log) => log,
+        Err(_) => {
+            report(SERVICE_STOPPED, 0);
+            return;
+        }
+    };
+    // Undo grants left by a previous run that stopped while a session was open.
+    let _ = pipe::repair(&log, &owner);
+    let serving = std::thread::spawn(move || pipe_loop(&owner, &log));
     report(SERVICE_RUNNING, SERVICE_ACCEPT_STOP);
     let _ = receiver.recv();
     report(SERVICE_STOP_PENDING, 0);
@@ -302,9 +312,9 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
 }
 
 /// Serves requests until the service stops.
-fn pipe_loop(owner: &str) {
+fn pipe_loop(owner: &str, log: &GrantLog) {
     while !STOPPING.load(Ordering::SeqCst) {
-        if pipe::serve_one(owner).is_err() {
+        if pipe::serve_one(owner, log).is_err() {
             std::thread::sleep(PIPE_RETRY);
         }
     }

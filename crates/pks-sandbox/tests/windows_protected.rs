@@ -19,6 +19,7 @@ use ::windows::Win32::Security::{
 };
 use ::windows::core::PCWSTR;
 use pks_sandbox::windows::account::{self, SANDBOX_ACCOUNT};
+use pks_sandbox::windows::grant_log::GrantLog;
 use pks_sandbox::windows::pipe::{self, Request};
 
 /// A repo folder with the protected paths already present, removed when the test ends.
@@ -114,8 +115,11 @@ fn the_sandbox_account_writes_the_repo_but_not_the_protected_paths_and_loses_acc
     let repo = Repo::new();
     let root = repo.0.clone();
 
+    let log_path = std::env::temp_dir().join(format!("pks-protect-log-{}.txt", std::process::id()));
+    let log = GrantLog::new(log_path.clone());
+    let owner = account::current_user_sid().expect("read the owner SID");
     assert_eq!(
-        pipe::handle(Request::Grant(root.clone())),
+        pipe::handle(Request::Grant(root.clone()), &log, &owner),
         "OK",
         "the grant should be applied"
     );
@@ -144,7 +148,7 @@ fn the_sandbox_account_writes_the_repo_but_not_the_protected_paths_and_loses_acc
     );
 
     assert_eq!(
-        pipe::handle(Request::Revoke(root.clone())),
+        pipe::handle(Request::Revoke(root.clone()), &log, &owner),
         "OK",
         "the revoke should be applied"
     );
@@ -154,4 +158,5 @@ fn the_sandbox_account_writes_the_repo_but_not_the_protected_paths_and_loses_acc
         !wrote_after,
         "after the revoke the sandbox account has no write access"
     );
+    let _ = std::fs::remove_file(log_path);
 }

@@ -10,7 +10,13 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use pks_sandbox::windows::account::{self, SANDBOX_ACCOUNT};
+use pks_sandbox::windows::grant_log::GrantLog;
 use pks_sandbox::windows::pipe::{self, Request};
+
+/// A grant record in the temp folder, one per test.
+fn log_file() -> PathBuf {
+    std::env::temp_dir().join(format!("pks-pipe-log-{}.txt", std::process::id()))
+}
 
 /// A new empty folder under the temp directory. The caller removes it.
 fn temp_folder() -> PathBuf {
@@ -102,7 +108,8 @@ fn a_grant_and_a_revoke_travel_through_the_pipe_and_change_the_access_list() {
     };
 
     let grant_owner = owner_sid.clone();
-    let server = std::thread::spawn(move || pipe::serve_one(&grant_owner));
+    let grant_log = GrantLog::new(log_file());
+    let server = std::thread::spawn(move || pipe::serve_one(&grant_owner, &grant_log));
     let granted = send_when_ready(&format!("GRANT {}", folder.display()));
     let served = join(server);
     assert_eq!(granted, "OK", "the grant should be applied");
@@ -120,7 +127,8 @@ fn a_grant_and_a_revoke_travel_through_the_pipe_and_change_the_access_list() {
     );
 
     let revoke_owner = owner_sid;
-    let server = std::thread::spawn(move || pipe::serve_one(&revoke_owner));
+    let revoke_log = GrantLog::new(log_file());
+    let server = std::thread::spawn(move || pipe::serve_one(&revoke_owner, &revoke_log));
     let revoked = send_when_ready(&format!("REVOKE {}", folder.display()));
     let served = join(server);
     assert_eq!(revoked, "OK", "the revoke should be applied");
@@ -130,6 +138,7 @@ fn a_grant_and_a_revoke_travel_through_the_pipe_and_change_the_access_list() {
     );
     let after_revoke = access_list(&folder).to_ascii_lowercase();
     let _ = std::fs::remove_dir_all(&folder);
+    let _ = std::fs::remove_file(log_file());
     assert!(
         !after_revoke.contains(&SANDBOX_ACCOUNT.to_ascii_lowercase()),
         "the sandbox account must have no entry after the revoke:\n{after_revoke}"
