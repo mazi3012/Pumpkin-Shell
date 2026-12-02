@@ -7,6 +7,7 @@
 #![allow(unsafe_code)]
 
 pub mod account;
+pub mod autostart;
 pub mod grant_log;
 pub mod network;
 pub mod owner;
@@ -15,3 +16,4 @@ pub mod processes;
 pub mod protected;
 pub mod repo;
 pub mod service;
+pub mod tasks;
