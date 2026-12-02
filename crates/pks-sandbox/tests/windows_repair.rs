@@ -7,6 +7,8 @@
 // Test-only FFI: LogonUserW and ImpersonateLoggedOnUser act as the sandbox account.
 #![allow(unsafe_code)]
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -32,7 +34,7 @@ impl Repo {
             std::env::var_os("PUBLIC").map_or(PathBuf::from(r"C:\Users\Public"), PathBuf::from);
         let root = public.join(format!(
             "pks-repair-test-{:08x}",
-            (nanos as u32) ^ std::process::id()
+            (nanos as u32) ^ std::process::id() ^ unique_seq()
         ));
         if let Err(error) = std::fs::create_dir_all(&root) {
             panic!("create the repo folder: {error}");
@@ -112,11 +114,15 @@ fn require_administrator() {
 
 /// A throwaway grant record file, removed by the caller.
 fn log_file(tag: &str) -> PathBuf {
-    std::env::temp_dir().join(format!("pks-repair-{tag}-{}.txt", std::process::id()))
+    std::env::temp_dir().join(format!(
+        "pks-repair-{tag}-{}.txt",
+        std::process::id() ^ unique_seq()
+    ))
 }
 
 #[test]
 fn a_revoke_gives_the_sandbox_files_back_to_the_owner_and_removes_access() {
+    let _sandbox = common::SandboxAccount::ensure();
     require_administrator();
     let repo = Repo::new();
     let root = repo.0.clone();
@@ -168,6 +174,7 @@ fn a_revoke_gives_the_sandbox_files_back_to_the_owner_and_removes_access() {
 
 #[test]
 fn repair_after_a_crash_gives_the_files_back_and_removes_access() {
+    let _sandbox = common::SandboxAccount::ensure();
     require_administrator();
     let repo = Repo::new();
     let root = repo.0.clone();
@@ -207,4 +214,10 @@ fn repair_after_a_crash_gives_the_files_back_and_removes_access() {
     );
     assert!(log.list().expect("read the record").is_empty());
     let _ = std::fs::remove_file(log_path);
+}
+
+/// A number that is different for every call in this test process.
+fn unique_seq() -> u32 {
+    static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
 }

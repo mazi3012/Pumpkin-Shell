@@ -10,6 +10,8 @@
 // The workspace lint `unsafe_code = "deny"` is relaxed for this file alone.
 #![allow(unsafe_code)]
 
+mod common;
+
 use std::path::{Path, PathBuf};
 
 use ::windows::Win32::Foundation::{CloseHandle, HANDLE};
@@ -34,7 +36,7 @@ impl Repo {
             std::env::var_os("PUBLIC").map_or(PathBuf::from(r"C:\Users\Public"), PathBuf::from);
         let root = public.join(format!(
             "pks-protect-test-{:08x}",
-            (nanos as u32) ^ std::process::id()
+            (nanos as u32) ^ std::process::id() ^ unique_seq()
         ));
         for folder in [".kiro/hooks", ".git/hooks"] {
             if let Err(error) = std::fs::create_dir_all(root.join(folder)) {
@@ -111,11 +113,15 @@ fn require_administrator() {
 
 #[test]
 fn the_sandbox_account_writes_the_repo_but_not_the_protected_paths_and_loses_access_on_revoke() {
+    let _sandbox = common::SandboxAccount::ensure();
     require_administrator();
     let repo = Repo::new();
     let root = repo.0.clone();
 
-    let log_path = std::env::temp_dir().join(format!("pks-protect-log-{}.txt", std::process::id()));
+    let log_path = std::env::temp_dir().join(format!(
+        "pks-protect-log-{}.txt",
+        std::process::id() ^ unique_seq()
+    ));
     let log = GrantLog::new(log_path.clone());
     let owner = account::current_user_sid().expect("read the owner SID");
     assert_eq!(
@@ -159,4 +165,10 @@ fn the_sandbox_account_writes_the_repo_but_not_the_protected_paths_and_loses_acc
         "after the revoke the sandbox account has no write access"
     );
     let _ = std::fs::remove_file(log_path);
+}
+
+/// A number that is different for every call in this test process.
+fn unique_seq() -> u32 {
+    static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
 }

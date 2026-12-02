@@ -4,6 +4,8 @@
 //! they fail with a message: they are never skipped. The real service name is never used.
 #![cfg(windows)]
 
+mod common;
+
 use std::path::{Path, PathBuf};
 
 use pks_sandbox::windows::account;
@@ -22,7 +24,7 @@ impl Fixture {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
-        let hex = format!("{:08x}", (nanos as u32) ^ std::process::id());
+        let hex = format!("{:08x}", (nanos as u32) ^ std::process::id() ^ unique_seq());
         let program_files = match std::env::var_os("ProgramFiles") {
             Some(value) => PathBuf::from(value),
             None => panic!("ProgramFiles is not set"),
@@ -85,6 +87,7 @@ fn require_administrator() {
 
 #[test]
 fn a_program_outside_program_files_is_refused() {
+    let _sandbox = common::SandboxAccount::ensure();
     require_administrator();
     let fixture = Fixture::new();
     let outside: &Path = Path::new(env!("CARGO_BIN_EXE_pumpkin-shell"));
@@ -104,6 +107,7 @@ fn a_program_outside_program_files_is_refused() {
 
 #[test]
 fn a_protected_service_installs_starts_stops_and_uninstalls() {
+    let _sandbox = common::SandboxAccount::ensure();
     require_administrator();
     let fixture = Fixture::new();
     let binary = fixture.protected_copy();
@@ -160,4 +164,10 @@ fn a_protected_service_installs_starts_stops_and_uninstalls() {
         service::state(&fixture.name).expect("query the state"),
         ServiceState::Absent
     );
+}
+
+/// A number that is different for every call in this test process.
+fn unique_seq() -> u32 {
+    static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
 }

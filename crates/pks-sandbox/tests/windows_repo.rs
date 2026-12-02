@@ -4,6 +4,8 @@
 //! Run from an administrator shell. Without it they fail with a message.
 #![cfg(windows)]
 
+mod common;
+
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -21,7 +23,7 @@ impl Folder {
             .map_or(0, |d| d.as_nanos());
         let path = std::env::temp_dir().join(format!(
             "pks-repo-test-{:08x}",
-            (nanos as u32) ^ std::process::id()
+            (nanos as u32) ^ std::process::id() ^ unique_seq()
         ));
         if let Err(error) = std::fs::create_dir_all(&path) {
             panic!("create the test folder: {error}");
@@ -61,6 +63,7 @@ fn require_administrator() {
 
 #[test]
 fn a_grant_adds_an_inheritable_entry_and_keeps_the_others() {
+    let _sandbox = common::SandboxAccount::ensure();
     require_administrator();
     let folder = Folder::new();
     let before = access_list(&folder.0);
@@ -92,6 +95,7 @@ fn a_grant_adds_an_inheritable_entry_and_keeps_the_others() {
 
 #[test]
 fn a_revoke_removes_the_sandbox_account_and_keeps_the_others() {
+    let _sandbox = common::SandboxAccount::ensure();
     require_administrator();
     let folder = Folder::new();
     let owner = std::env::var("USERNAME").unwrap_or_default();
@@ -112,6 +116,7 @@ fn a_revoke_removes_the_sandbox_account_and_keeps_the_others() {
 
 #[test]
 fn a_grant_for_a_missing_account_is_refused() {
+    let _sandbox = common::SandboxAccount::ensure();
     require_administrator();
     let folder = Folder::new();
     let result = repo::grant(&folder.0, "pks-no-such-account");
@@ -119,4 +124,10 @@ fn a_grant_for_a_missing_account_is_refused() {
         matches!(result, Err(RepoError::NoAccount(_))),
         "a missing account must not get access: {result:?}"
     );
+}
+
+/// A number that is different for every call in this test process.
+fn unique_seq() -> u32 {
+    static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
 }

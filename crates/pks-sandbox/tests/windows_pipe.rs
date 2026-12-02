@@ -5,6 +5,8 @@
 //! it the test fails with a message.
 #![cfg(windows)]
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -15,7 +17,10 @@ use pks_sandbox::windows::pipe::{self, Request};
 
 /// A grant record in the temp folder, one per test.
 fn log_file() -> PathBuf {
-    std::env::temp_dir().join(format!("pks-pipe-log-{}.txt", std::process::id()))
+    std::env::temp_dir().join(format!(
+        "pks-pipe-log-{}.txt",
+        std::process::id() ^ unique_seq()
+    ))
 }
 
 /// A new empty folder under the temp directory. The caller removes it.
@@ -25,7 +30,7 @@ fn temp_folder() -> PathBuf {
         .map_or(0, |d| d.as_nanos());
     let path = std::env::temp_dir().join(format!(
         "pks-pipe-test-{:08x}",
-        (nanos as u32) ^ std::process::id()
+        (nanos as u32) ^ std::process::id() ^ unique_seq()
     ));
     if let Err(error) = std::fs::create_dir_all(&path) {
         panic!("create the test folder: {error}");
@@ -35,6 +40,7 @@ fn temp_folder() -> PathBuf {
 
 #[test]
 fn a_well_formed_request_is_parsed_for_an_ordinary_folder() {
+    let _sandbox = common::SandboxAccount::ensure();
     let folder = temp_folder();
     let parsed = pipe::parse_request(&format!("GRANT {}", folder.display()));
     let _ = std::fs::remove_dir_all(&folder);
@@ -46,6 +52,7 @@ fn a_well_formed_request_is_parsed_for_an_ordinary_folder() {
 
 #[test]
 fn requests_that_are_not_allowed_are_refused() {
+    let _sandbox = common::SandboxAccount::ensure();
     let folder = temp_folder();
     let parsed = pipe::parse_request(&format!("DELETE {}", folder.display()));
     let _ = std::fs::remove_dir_all(&folder);
@@ -99,6 +106,7 @@ fn require_administrator() {
 
 #[test]
 fn a_grant_and_a_revoke_travel_through_the_pipe_and_change_the_access_list() {
+    let _sandbox = common::SandboxAccount::ensure();
     require_administrator();
     let folder = temp_folder();
     let _scratch = Scratch(folder.clone());
@@ -173,4 +181,10 @@ fn access_list(folder: &Path) -> String {
         Ok(output) => String::from_utf8_lossy(&output.stdout).into_owned(),
         Err(error) => panic!("run icacls: {error}"),
     }
+}
+
+/// A number that is different for every call in this test process.
+fn unique_seq() -> u32 {
+    static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
 }
