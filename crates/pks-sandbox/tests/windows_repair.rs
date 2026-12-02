@@ -9,15 +9,19 @@
 
 mod common;
 
+use std::ffi::c_void;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::ptr;
 
-use ::windows::Win32::Foundation::{CloseHandle, HANDLE};
+use ::windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree};
+use ::windows::Win32::Security::Authorization::{
+    ConvertSidToStringSidW, GetNamedSecurityInfoW, SE_FILE_OBJECT,
+};
 use ::windows::Win32::Security::{
     ImpersonateLoggedOnUser, LOGON32_LOGON_NETWORK, LOGON32_PROVIDER_DEFAULT, LogonUserW,
-    RevertToSelf,
+    OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, RevertToSelf,
 };
-use ::windows::core::PCWSTR;
+use ::windows::core::{PCWSTR, PWSTR};
 use pks_sandbox::windows::account::{self, SANDBOX_ACCOUNT};
 use pks_sandbox::windows::grant_log::GrantLog;
 use pks_sandbox::windows::pipe::{self, Request};
@@ -86,19 +90,54 @@ fn as_sandbox<T>(action: impl FnOnce() -> T) -> T {
     result
 }
 
-/// The SID text of a path's owner. SIDs are compared, not names: names depend on the machine.
+/// The SID text of a path's owner, read with GetNamedSecurityInfoW. SIDs are compared,
+/// not names: names depend on the machine. A failed read panics with the Windows error
+/// code, so it can never look like an empty owner.
 fn owner_sid_of(path: &Path) -> String {
-    let script = format!(
-        "(Get-Acl -LiteralPath '{}').GetOwner([System.Security.Principal.SecurityIdentifier]).Value",
-        path.display().to_string().replace('\'', "''")
+    let target = wide(&path.display().to_string());
+    let mut owner = PSID(ptr::null_mut());
+    let mut descriptor = PSECURITY_DESCRIPTOR::default();
+    // SAFETY: `target` lives for the call. On success `descriptor` owns the memory that
+    // `owner` points into, and it is freed below.
+    let status = unsafe {
+        GetNamedSecurityInfoW(
+            PCWSTR(target.as_ptr()),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            Some(&mut owner),
+            None,
+            None,
+            None,
+            &mut descriptor,
+        )
+    };
+    assert_eq!(
+        status.0,
+        0,
+        "read the owner of {}: error {}",
+        path.display(),
+        status.0
     );
-    match Command::new("powershell")
-        .args(["-NoProfile", "-Command", &script])
-        .output()
-    {
-        Ok(output) => String::from_utf8_lossy(&output.stdout).trim().to_owned(),
-        Err(error) => panic!("read the owner: {error}"),
-    }
+    let text = sid_text(owner);
+    // SAFETY: the descriptor came from GetNamedSecurityInfoW and is freed once.
+    let _ = unsafe { LocalFree(Some(HLOCAL(descriptor.0))) };
+    text
+}
+
+/// The SID text of a SID. Panics when the conversion fails.
+fn sid_text(sid: PSID) -> String {
+    let mut text = PWSTR(ptr::null_mut());
+    // SAFETY: `sid` is a complete SID. The text buffer from ConvertSidToStringSidW is
+    // read as a NUL-terminated string and freed below.
+    let value = unsafe {
+        ConvertSidToStringSidW(sid, &mut text)
+            .unwrap_or_else(|e| panic!("convert a SID to text: {e}"));
+        text.to_string()
+            .unwrap_or_else(|e| panic!("decode SID text: {e}"))
+    };
+    // SAFETY: the text came from ConvertSidToStringSidW and is freed once.
+    let _ = unsafe { LocalFree(Some(HLOCAL(text.0.cast::<c_void>()))) };
+    value
 }
 
 fn require_administrator() {
@@ -206,18 +245,12 @@ fn repair_after_a_crash_gives_the_files_back_and_removes_access() {
     let _ = std::fs::remove_file(log_path);
 }
 
-/// The SID text of a local account, looked up by PowerShell (name to SID).
+/// The SID text of a local account, looked up by name with LookupAccountNameW.
 fn sid_of_account(name: &str) -> String {
-    let script = format!(
-        "(New-Object System.Security.Principal.NTAccount('{name}')).Translate([System.Security.Principal.SecurityIdentifier]).Value"
-    );
-    match Command::new("powershell")
-        .args(["-NoProfile", "-Command", &script])
-        .output()
-    {
-        Ok(output) => String::from_utf8_lossy(&output.stdout).trim().to_owned(),
-        Err(error) => panic!("look up the SID of {name}: {error}"),
-    }
+    let sid = account::lookup_account_sid(name)
+        .unwrap_or_else(|e| panic!("look up the SID of {name}: {e}"))
+        .unwrap_or_else(|| panic!("account {name} does not exist"));
+    sid_text(PSID(sid.as_ptr().cast_mut().cast::<c_void>()))
 }
 
 /// A number that is different for every call in this test process.
