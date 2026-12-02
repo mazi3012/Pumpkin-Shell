@@ -366,7 +366,7 @@ fn delete_user(name: &str) -> Result<(), AccountError> {
 }
 
 /// The account's SID, or None when the account does not exist.
-fn lookup_account_sid(name: &str) -> Result<Option<Vec<u8>>, AccountError> {
+pub fn lookup_account_sid(name: &str) -> Result<Option<Vec<u8>>, AccountError> {
     let name_wide = wide_with_nul(name);
     let mut sid_len = 0u32;
     let mut domain_len = 0u32;
