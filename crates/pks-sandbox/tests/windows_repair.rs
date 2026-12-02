@@ -86,10 +86,10 @@ fn as_sandbox<T>(action: impl FnOnce() -> T) -> T {
     result
 }
 
-/// The owner of a path, as PowerShell reports it (`COMPUTER\name`).
-fn owner_of(path: &Path) -> String {
+/// The SID text of a path's owner. SIDs are compared, not names: names depend on the machine.
+fn owner_sid_of(path: &Path) -> String {
     let script = format!(
-        "(Get-Acl -LiteralPath '{}').Owner",
+        "(Get-Acl -LiteralPath '{}').GetOwner([System.Security.Principal.SecurityIdentifier]).Value",
         path.display().to_string().replace('\'', "''")
     );
     match Command::new("powershell")
@@ -129,11 +129,6 @@ fn a_revoke_gives_the_sandbox_files_back_to_the_owner_and_removes_access() {
     let log_path = log_file("revoke");
     let log = GrantLog::new(log_path.clone());
     let owner = account::current_user_sid().expect("read the owner SID");
-    let me = format!(
-        "{}\\{}",
-        std::env::var("COMPUTERNAME").unwrap_or_default(),
-        std::env::var("USERNAME").unwrap_or_default()
-    );
 
     assert_eq!(
         pipe::handle(Request::Grant(root.clone()), &log, &owner),
@@ -142,10 +137,9 @@ fn a_revoke_gives_the_sandbox_files_back_to_the_owner_and_removes_access() {
     let made = root.join("made-by-sandbox.txt");
     let wrote = as_sandbox(|| std::fs::write(&made, "x").is_ok());
     assert!(wrote, "the sandbox account should create the file");
-    assert!(
-        owner_of(&made)
-            .to_ascii_lowercase()
-            .ends_with("pks-sandbox"),
+    assert_eq!(
+        owner_sid_of(&made),
+        sid_of_account(SANDBOX_ACCOUNT),
         "the file should be owned by the sandbox account before the revoke"
     );
 
@@ -153,10 +147,10 @@ fn a_revoke_gives_the_sandbox_files_back_to_the_owner_and_removes_access() {
         pipe::handle(Request::Revoke(root.clone()), &log, &owner),
         "OK"
     );
-    assert!(
-        owner_of(&made).eq_ignore_ascii_case(&me),
-        "the owner must get the file back after the revoke, got {}",
-        owner_of(&made)
+    assert_eq!(
+        owner_sid_of(&made),
+        owner,
+        "the owner must get the file back after the revoke"
     );
     let after = root.join("after.txt");
     let wrote_after = as_sandbox(|| std::fs::write(&after, "x").is_ok());
@@ -181,11 +175,6 @@ fn repair_after_a_crash_gives_the_files_back_and_removes_access() {
     let log_path = log_file("crash");
     let log = GrantLog::new(log_path.clone());
     let owner = account::current_user_sid().expect("read the owner SID");
-    let me = format!(
-        "{}\\{}",
-        std::env::var("COMPUTERNAME").unwrap_or_default(),
-        std::env::var("USERNAME").unwrap_or_default()
-    );
 
     // The grant is recorded and applied, and then the service stops without a revoke.
     assert_eq!(
@@ -203,9 +192,10 @@ fn repair_after_a_crash_gives_the_files_back_and_removes_access() {
     // The next service start runs the repair.
     let repaired = pipe::repair(&log, &owner).expect("repair");
     assert_eq!(repaired, 1, "one left-over grant should be repaired");
-    assert!(
-        owner_of(&made).eq_ignore_ascii_case(&me),
-        "the owner must get the file back"
+    assert_eq!(
+        owner_sid_of(&made),
+        owner,
+        "the owner must get the file back after the repair"
     );
     let after = root.join("after-repair.txt");
     assert!(
@@ -214,6 +204,20 @@ fn repair_after_a_crash_gives_the_files_back_and_removes_access() {
     );
     assert!(log.list().expect("read the record").is_empty());
     let _ = std::fs::remove_file(log_path);
+}
+
+/// The SID text of a local account, looked up by PowerShell (name to SID).
+fn sid_of_account(name: &str) -> String {
+    let script = format!(
+        "(New-Object System.Security.Principal.NTAccount('{name}')).Translate([System.Security.Principal.SecurityIdentifier]).Value"
+    );
+    match Command::new("powershell")
+        .args(["-NoProfile", "-Command", &script])
+        .output()
+    {
+        Ok(output) => String::from_utf8_lossy(&output.stdout).trim().to_owned(),
+        Err(error) => panic!("look up the SID of {name}: {error}"),
+    }
 }
 
 /// A number that is different for every call in this test process.
