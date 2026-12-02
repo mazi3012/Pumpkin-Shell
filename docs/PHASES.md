@@ -372,7 +372,9 @@ Extra, not in the original list: clipboard copy out and paste in, each after a d
 
 **Done when:** `pumpkin-shell ide kiro .` works on Windows, the escape checks of 16.4 to 16.6 pass, and PRD scenario 10 passes.
 
-**Progress (16a):** 16.0 done (plan, DECISIONS). 16.1 done (crate vetted). 16.2 done (sandbox account: `crates/pks-sandbox/src/windows/account.rs`, `pumpkin-shell windows install|uninstall`; tests pass elevated; see DECISIONS 2026-12-02). 16.3 and 16.4 are open. PR 1 opens after 16.4.
+**Progress (16a):** 16.0 done (plan, DECISIONS). 16.1 done (crate vetted). 16.2 done (sandbox account: `crates/pks-sandbox/src/windows/account.rs`, `pumpkin-shell windows install|uninstall`; tests pass elevated; real install done on this PC; see DECISIONS 2026-12-02). 16.2b added 2026-12-02 (scope change, PRD row 14a): the `Pumpkin-Shell Service` (LocalSystem) install, start, stop and remove, with the service host and tests. The service does the repo work in 16.3, so 16.3 waits for 16.2b. 16.3 and 16.4 are open. PR 1 opens after 16.4.
+
+16.2b. **Service.** `pumpkin-shell windows service install|uninstall` (administrator) registers `PumpkinShellService` as a LocalSystem service with manual start. The service host (`pumpkin-shell windows service-host`, started only by the Windows Service Control Manager) reports START_PENDING, RUNNING and STOPPED, and answers stop requests. Tests: install, start, query RUNNING, stop, query STOPPED, uninstall, all from an administrator shell on this PC; install twice is refused cleanly; uninstall removes it.
 
 **Split (user decision 2026-12-02, PRD §12 rows 14a and 14b):**
 - **Phase 16a, PR 1 of 2** (branch `phase-16a-windows-service`): steps 16.0 to 16.4. Sandbox user and service, repo access, protected paths. Done when the repo is writable only during a session, protected paths are read-only to `pks-sandbox`, and install and uninstall repeat safely.
