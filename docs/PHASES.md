@@ -25,7 +25,7 @@ Ordered roadmap for building v1.0. Work one phase at a time, in number order. A 
 | 13 | Code-OSS adapter, VS Code, Cursor, Windsurf | T11 | Linux | | deferred: after first release |
 | 14 | npm and PyPI mirror | T12 | Linux | | done (PR #13 merged; 7 clients through the mirror, scenario 5 accepted as mirror-level test) |
 | 15 | Linux exec/connect auditing | T13 | Linux | | done (PR #14 merged; scenarios 7 and 9 tests, fail-closed tests; first real Kiro check 2026-11-22) |
-| 16 | Windows enforcement | T14 | Windows | | planning (branch `phase-16-windows-enforcement`); Phase 6 is a blocker only through its findings, which are done |
+| 16 | Windows enforcement | T14 | Windows | | split: 16a (PR 1, in progress on `phase-16a-windows-service`), then 16b (PR 2). Plan and split in the Phase 16 section |
 | 17 | Windows parity | T15 | Windows | | deferred: after first release |
 | 18 | v1.0 release (first release: Linux, Kiro) | T16 | Linux | **v1.0** | released: v1.0.0 (PR #16, 2026-11-22), patches to v1.0.4, and v1.0.5 (PR #36; tag and signed packages 2026-12-01, Latest). Corpus v1 32/32 passed 2026-12-01. Open: the done-when install check on Ubuntu 24.04 (under 5 minutes) is not verified |
 | 19 | Local dashboard (after first release) | FR-DASH | Linux | | done (Pumpkin-Shell Watch; tests and screenshot 2026-11-22) |
@@ -354,7 +354,7 @@ Extra, not in the original list: clipboard copy out and paste in, each after a d
 
 ---
 
-## Phase 16: Windows enforcement (deferred: after first release; planned 2026-12-02)
+## Phase 16: Windows enforcement (deferred: after first release; planned 2026-12-02, split into 16a and 16b)
 
 **Goal:** `pumpkin-shell ide kiro .` on Windows, using what Phase 6 learned.
 
@@ -372,7 +372,9 @@ Extra, not in the original list: clipboard copy out and paste in, each after a d
 
 **Done when:** `pumpkin-shell ide kiro .` works on Windows, the escape checks of 16.4 to 16.6 pass, and PRD scenario 10 passes.
 
-**Open before the first step:** the phase has eight steps, which is more than one PR should carry. The PR rule (one phase, one PR) would need either a split into sub-phases (16a: 16.0 to 16.4; 16b: 16.5 to 16.6; 16c: 16.7 to 16.8), which changes scope and needs a PRD and PHASES edit first, or one large PR. The user decides.
+**Split (user decision 2026-12-02, PRD §12 rows 14a and 14b):**
+- **Phase 16a, PR 1 of 2** (branch `phase-16a-windows-service`): steps 16.0 to 16.4. Sandbox user and service, repo access, protected paths. Done when the repo is writable only during a session, protected paths are read-only to `pks-sandbox`, and install and uninstall repeat safely.
+- **Phase 16b, PR 2 of 2** (branch `phase-16b-windows-kiro`, cut from `main` after PR 1 merges): steps 16.5 to 16.8. Network, process lifetime and escapes, Kiro on Windows, `doctor`. Done when `pumpkin-shell ide kiro .` works on Windows and PRD scenario 10 passes.
 
 **Blocked by:** none now (Phase 6 done; Q2 and Q5 answered).
 
