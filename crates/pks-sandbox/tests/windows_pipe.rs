@@ -1,0 +1,167 @@
+//! Phase 16a, step 16.3 (pipe part): the request pipe between the host and the
+//! service. The parsing tests check which requests are refused. The round-trip test
+//! runs a real pipe server and client, as the owner account, on a throwaway folder.
+//! It needs an administrator shell, because the access change needs one. Without
+//! it the test fails with a message.
+#![cfg(windows)]
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use pks_sandbox::windows::account::{self, SANDBOX_ACCOUNT};
+use pks_sandbox::windows::pipe::{self, Request};
+
+/// A new empty folder under the temp directory. The caller removes it.
+fn temp_folder() -> PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let path = std::env::temp_dir().join(format!(
+        "pks-pipe-test-{:08x}",
+        (nanos as u32) ^ std::process::id()
+    ));
+    if let Err(error) = std::fs::create_dir_all(&path) {
+        panic!("create the test folder: {error}");
+    }
+    path
+}
+
+#[test]
+fn a_well_formed_request_is_parsed_for_an_ordinary_folder() {
+    let folder = temp_folder();
+    let parsed = pipe::parse_request(&format!("GRANT {}", folder.display()));
+    let _ = std::fs::remove_dir_all(&folder);
+    assert!(
+        matches!(parsed, Ok(Request::Grant(_))),
+        "a grant on a temp folder must parse: {parsed:?}"
+    );
+}
+
+#[test]
+fn requests_that_are_not_allowed_are_refused() {
+    let folder = temp_folder();
+    let parsed = pipe::parse_request(&format!("DELETE {}", folder.display()));
+    let _ = std::fs::remove_dir_all(&folder);
+    assert!(parsed.is_err(), "an unknown word must be refused");
+    assert!(
+        pipe::parse_request("GRANT").is_err(),
+        "no folder must be refused"
+    );
+    assert!(
+        pipe::parse_request("GRANT relative\\folder").is_err(),
+        "a relative path must be refused"
+    );
+    assert!(
+        pipe::parse_request("GRANT C:\\").is_err(),
+        "a drive root must be refused"
+    );
+    assert!(
+        pipe::parse_request("GRANT C:\\Windows").is_err(),
+        "the Windows folder must be refused"
+    );
+    assert!(
+        pipe::parse_request("GRANT C:\\Users\\Public\\no-such-folder-for-pks").is_err(),
+        "a folder that does not exist must be refused"
+    );
+    let with_control = format!("GRANT {}\u{7}", std::env::temp_dir().display());
+    assert!(
+        pipe::parse_request(&with_control).is_err(),
+        "a control character must be refused"
+    );
+}
+
+/// Removes a test folder when the test ends, even after a failed assertion.
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn require_administrator() {
+    let elevated = match account::is_elevated() {
+        Ok(value) => value,
+        Err(error) => panic!("read the process token: {error}"),
+    };
+    assert!(
+        elevated,
+        "the round trip changes an access list: run this from an administrator shell"
+    );
+}
+
+#[test]
+fn a_grant_and_a_revoke_travel_through_the_pipe_and_change_the_access_list() {
+    require_administrator();
+    let folder = temp_folder();
+    let _scratch = Scratch(folder.clone());
+    let owner_sid = match account::current_user_sid() {
+        Ok(text) => text,
+        Err(error) => panic!("read the owner SID: {error}"),
+    };
+
+    let grant_owner = owner_sid.clone();
+    let server = std::thread::spawn(move || pipe::serve_one(&grant_owner));
+    let granted = send_when_ready(&format!("GRANT {}", folder.display()));
+    let served = join(server);
+    assert_eq!(granted, "OK", "the grant should be applied");
+    assert!(
+        served.is_ok(),
+        "the server should serve the grant: {served:?}"
+    );
+    let after_grant = access_list(&folder).to_ascii_lowercase();
+    assert!(
+        after_grant.contains(&format!(
+            "{}:(oi)(ci)",
+            SANDBOX_ACCOUNT.to_ascii_lowercase()
+        )),
+        "the sandbox account should have an entry after the grant:\n{after_grant}"
+    );
+
+    let revoke_owner = owner_sid;
+    let server = std::thread::spawn(move || pipe::serve_one(&revoke_owner));
+    let revoked = send_when_ready(&format!("REVOKE {}", folder.display()));
+    let served = join(server);
+    assert_eq!(revoked, "OK", "the revoke should be applied");
+    assert!(
+        served.is_ok(),
+        "the server should serve the revoke: {served:?}"
+    );
+    let after_revoke = access_list(&folder).to_ascii_lowercase();
+    let _ = std::fs::remove_dir_all(&folder);
+    assert!(
+        !after_revoke.contains(&SANDBOX_ACCOUNT.to_ascii_lowercase()),
+        "the sandbox account must have no entry after the revoke:\n{after_revoke}"
+    );
+}
+
+fn join<T>(handle: std::thread::JoinHandle<T>) -> T {
+    match handle.join() {
+        Ok(value) => value,
+        Err(_) => panic!("the server thread panicked"),
+    }
+}
+
+/// Sends a request, retrying until the server has created the pipe (up to 10 seconds).
+fn send_when_ready(line: &str) -> String {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match pipe::send(line) {
+            Ok(reply) => return reply,
+            Err(error) => {
+                if Instant::now() >= deadline {
+                    panic!("the pipe did not answer: {error}");
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    }
+}
+
+fn access_list(folder: &Path) -> String {
+    match Command::new("icacls").arg(folder).output() {
+        Ok(output) => String::from_utf8_lossy(&output.stdout).into_owned(),
+        Err(error) => panic!("run icacls: {error}"),
+    }
+}

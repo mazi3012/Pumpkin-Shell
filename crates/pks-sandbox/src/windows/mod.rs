@@ -7,5 +7,6 @@
 #![allow(unsafe_code)]
 
 pub mod account;
+pub mod pipe;
 pub mod repo;
 pub mod service;

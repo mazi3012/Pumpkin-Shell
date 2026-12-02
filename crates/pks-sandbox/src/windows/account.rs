@@ -12,7 +12,7 @@ use std::ffi::c_void;
 use std::mem::size_of;
 use std::ptr;
 
-use ::windows::Win32::Foundation::CloseHandle;
+use ::windows::Win32::Foundation::{CloseHandle, HLOCAL, LocalFree};
 use ::windows::Win32::NetworkManagement::NetManagement::{
     LOCALGROUP_MEMBERS_INFO_0, NetLocalGroupAddMembers, NetUserAdd, NetUserDel, UF_SCRIPT,
     USER_INFO_1, USER_PRIV_USER,
@@ -22,9 +22,11 @@ use ::windows::Win32::Security::Authentication::Identity::{
     LsaRetrievePrivateData, LsaStorePrivateData, POLICY_CREATE_SECRET,
     POLICY_GET_PRIVATE_INFORMATION,
 };
+use ::windows::Win32::Security::Authorization::ConvertSidToStringSidW;
 use ::windows::Win32::Security::{
     CreateWellKnownSid, GetTokenInformation, LookupAccountNameW, LookupAccountSidW, PSID,
-    SID_NAME_USE, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation, WinBuiltinUsersSid,
+    SID_NAME_USE, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenUser,
+    WinBuiltinUsersSid,
 };
 use ::windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use ::windows::core::{PCWSTR, PWSTR};
@@ -216,6 +218,49 @@ pub fn stored_password(name: &str) -> Result<Option<String>, AccountError> {
         let value = String::from_utf16_lossy(text);
         let _ = LsaFreeMemory(Some(out.cast::<c_void>()));
         Ok(Some(value))
+    }
+}
+
+/// The SID of the account this process runs as, as text (`S-1-5-21-...`).
+///
+/// # Errors
+/// Fails when the process token cannot be read or the SID cannot be converted.
+pub fn current_user_sid() -> Result<String, AccountError> {
+    // SAFETY: the token handle is closed before returning. TOKEN_USER is read into a
+    // buffer of the size GetTokenInformation reported. The SID text buffer is freed
+    // with LocalFree.
+    unsafe {
+        let mut token = Default::default();
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).map_err(|e| {
+            AccountError::Api {
+                context: "OpenProcessToken",
+                message: e.to_string(),
+            }
+        })?;
+        let mut needed = 0u32;
+        let _ = GetTokenInformation(token, TokenUser, None, 0, &mut needed);
+        let mut buffer = vec![0u8; needed as usize];
+        let read = GetTokenInformation(
+            token,
+            TokenUser,
+            Some(buffer.as_mut_ptr().cast::<c_void>()),
+            needed,
+            &mut needed,
+        );
+        let _ = CloseHandle(token);
+        read.map_err(|e| AccountError::Api {
+            context: "GetTokenInformation",
+            message: e.to_string(),
+        })?;
+        let user = &*buffer.as_ptr().cast::<TOKEN_USER>();
+        let mut text = PWSTR(ptr::null_mut());
+        ConvertSidToStringSidW(user.User.Sid, &mut text).map_err(|e| AccountError::Api {
+            context: "ConvertSidToStringSidW",
+            message: e.to_string(),
+        })?;
+        let value = text.to_string().unwrap_or_default();
+        let _ = LocalFree(Some(HLOCAL(text.0.cast::<c_void>())));
+        Ok(value)
     }
 }
 
