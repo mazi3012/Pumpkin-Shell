@@ -15,7 +15,7 @@ Ordered roadmap for building v1.0. Work one phase at a time, in number order. A 
 | 3 | `doctor` (Linux) | T1 | Linux | | done (PR #2 merged) |
 | 4 | `scan` | T4 | Both | **v0.1** | done (PR #5 merged, CI green on both runners; step 4.12 tag v0.1 pending) |
 | 5 | Linux PoC: Kiro in bwrap | T2 | Linux | | done (PR #6 merged, CI green; accepted with a VS Code stand-in, real Kiro test is PRD scenario 2) |
-| 6 | Windows PoC: Kiro as `pks-sandbox` | T3 | Windows | | in-progress: 6.1 to 6.4 mostly done on branch `phase-6-windows-poc`; scheduled-task escape check open (moved to Phase 16, see DECISIONS 2026-12-02) |
+| 6 | Windows PoC: Kiro as `pks-sandbox` | T3 | Windows | | done (PR #40 merged). Scheduled-task escape check moved to Phase 16 step 16.6 (DECISIONS 2026-12-02) |
 | 7 | Policy and signed log | T5 | Both | | done (PR #7 merged, CI green on both runners) |
 | 8 | Linux `ide` backend | T6 | Linux | | done (PR #8 merged at e9daf3f, CI green on both runners; Kiro reaches its sign-in screen) |
 | 9 | Egress proxy | T7 | Both | | done (PR #9 merged at f8ce48c) |
@@ -25,12 +25,12 @@ Ordered roadmap for building v1.0. Work one phase at a time, in number order. A 
 | 13 | Code-OSS adapter, VS Code, Cursor, Windsurf | T11 | Linux | | deferred: after first release |
 | 14 | npm and PyPI mirror | T12 | Linux | | done (PR #13 merged; 7 clients through the mirror, scenario 5 accepted as mirror-level test) |
 | 15 | Linux exec/connect auditing | T13 | Linux | | done (PR #14 merged; scenarios 7 and 9 tests, fail-closed tests; first real Kiro check 2026-11-22) |
-| 16 | Windows enforcement | T14 | Windows | | deferred: after first release |
+| 16 | Windows enforcement | T14 | Windows | | planning (branch `phase-16-windows-enforcement`); Phase 6 is a blocker only through its findings, which are done |
 | 17 | Windows parity | T15 | Windows | | deferred: after first release |
 | 18 | v1.0 release (first release: Linux, Kiro) | T16 | Linux | **v1.0** | released: v1.0.0 (PR #16, 2026-11-22), patches to v1.0.4, and v1.0.5 (PR #36; tag and signed packages 2026-12-01, Latest). Corpus v1 32/32 passed 2026-12-01. Open: the done-when install check on Ubuntu 24.04 (under 5 minutes) is not verified |
 | 19 | Local dashboard (after first release) | FR-DASH | Linux | | done (Pumpkin-Shell Watch; tests and screenshot 2026-11-22) |
 | 20 | Publish a sandbox port to the host (after 1.0.3) | FR-PUB | Linux | | done (PR #23, #26, #27, #28, #29, #30, #31, #32, #33 merged; 20.1 to 20.8 built; CI green) |
-| 21 | Windows free distribution (zip, hash, Sigstore, PowerShell install, Scoop) | PRD §9 | Windows | | in-progress: branch `phase-21-windows-distribution`; the Windows exe has only the commands that run on Windows today (no sandbox, no `doctor`) |
+| 21 | Windows free distribution (zip, hash, Sigstore, PowerShell install, Scoop) | PRD §9 | Windows | | merged (PR #41, CI green). Open: the release-tag check (needs the 1.0.6 decision); Scoop after the first Windows release. Not done until the release check passes |
 
 **First-release scope (set 2026-11-21, see DECISIONS.md):** Linux and Kiro only. Phases 6, 13, 16 and 17 are deferred until after the first release. Phase 6 keeps its number, and it is out of order on purpose. The PRD runs the Windows proof of concept early, so the design can change before anything depends on it. Nothing in the first release waits on Phase 6.
 
@@ -354,20 +354,27 @@ Extra, not in the original list: clipboard copy out and paste in, each after a d
 
 ---
 
-## Phase 16: Windows enforcement (deferred: after first release)
+## Phase 16: Windows enforcement (deferred: after first release; planned 2026-12-02)
 
 **Goal:** `pumpkin-shell ide kiro .` on Windows, using what Phase 6 learned.
 
-16.1. Signed `Pumpkin-Shell Service` (LocalSystem) and MSI installer that creates `pks-sandbox`.
-16.2. Repo ACL grant at session start, revoke at end, ownership reset, `safe.directory` in the sandbox user's gitconfig.
-16.3. Deny-write ACEs on protected paths; changes via `allow-write` or review.
-16.4. WFP filters by SID; everything except the proxy port blocked, including DNS.
-16.5. Job Object with kill-on-close; at session end kill all `pks-sandbox` processes and remove scheduled tasks, Run keys and startup items (`WIN-PERSIST`).
-16.6. Windows part of `doctor`: service, sandbox user, WFP.
+**Status (2026-12-02): planning.** Blockers are cleared: Phase 6 is done (PR #40), Q2 (admin install) and Q5 (a Windows machine) are answered yes. Work starts on branch `phase-16-windows-enforcement`. Each step below ends with a test; a step is not done until its test runs on this PC or on `windows-latest` CI.
 
-**Done when:** `pumpkin-shell ide kiro .` works on Windows and PRD scenario 10 passes.
+16.0. Plan and decisions. Answer Q2 and Q5 in DECISIONS. Signing: a self-signed certificate for test builds only; the release certificate is decided later (DECISIONS 2026-12-02 on signing and SignPath). Test: this section and the DECISIONS entry exist.
+16.1. Vet the `windows` crate (windows-rs) for its latest stable version, CVEs, license and maintenance, and record it in DECISIONS. Add the Windows `SandboxBackend` implementation behind `#[cfg(target_os = "windows")]` in `pks-sandbox`. Test: the Windows CI job builds it and runs its unit tests.
+16.2. Sandbox user and service. The installer (admin, once) creates `pks-sandbox` with no admin rights and registers `Pumpkin-Shell Service` (LocalSystem). Install and uninstall are repeatable. Test: install twice, uninstall, and the user and service are gone; run on this PC.
+16.3. Repo access. At session start the service grants `pks-sandbox` modify rights on the repo and sets `safe.directory` in the sandbox user's gitconfig; at session end it revokes the grant and resets ownership. A crash is repaired when the service next starts. Test: on a temporary repo, the sandbox user can commit; after the session it cannot write; a killed session is cleaned up at the next start.
+16.4. Deny-write ACEs on protected paths (`.git/hooks`, `.kiro/hooks`, `.kiro/settings`, and the rest of the PRD list). Test: the sandbox user can read these paths and cannot write or delete them.
+16.5. Network. WFP filters keyed to the `pks-sandbox` SID allow only the loopback proxy port and block everything else, DNS included. The Phase 6 firewall rules were a stand-in and are replaced. Test: a direct `curl` fails, the proxy port answers, DNS fails, and each blocked attempt raises NET-DIRECT-CONNECT.
+16.6. Process lifetime and escapes. The Job Object kills the normal tree. At session end the service kills every `pks-sandbox` process and removes the scheduled tasks, Run keys and startup items the session created (`WIN-PERSIST`). This step also closes the scheduled-task check left open in Phase 6: a task that runs as `pks-sandbox` must be blocked from the internet and removed afterwards. Test: WMI, a scheduled task (run by the service, so it does not depend on the batch-logon right), and cleanup at session end.
+16.7. Kiro on Windows. Find the cause of the exit with code 1 under `pks-sandbox` (the original install under the user profile; the copy in Phase 6 worked), then run `ide kiro .` through the Windows backend. Test: Kiro's sign-in screen shows as `pks-sandbox`, and the Phase 6 checks still pass through the real launcher.
+16.8. `doctor` Windows checks (service, sandbox user, WFP, Job Object) and PRD scenario 10 on Windows. Test: `doctor` reports PASS on a correct install and FAIL with a fix line on a broken one.
 
-**Blocked by:** Phase 6, Q2, Q5.
+**Done when:** `pumpkin-shell ide kiro .` works on Windows, the escape checks of 16.4 to 16.6 pass, and PRD scenario 10 passes.
+
+**Open before the first step:** the phase has eight steps, which is more than one PR should carry. The PR rule (one phase, one PR) would need either a split into sub-phases (16a: 16.0 to 16.4; 16b: 16.5 to 16.6; 16c: 16.7 to 16.8), which changes scope and needs a PRD and PHASES edit first, or one large PR. The user decides.
+
+**Blocked by:** none now (Phase 6 done; Q2 and Q5 answered).
 
 ---
 
