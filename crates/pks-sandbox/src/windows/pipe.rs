@@ -27,6 +27,7 @@ use ::windows::Win32::System::Pipes::{
 use ::windows::core::PCWSTR;
 
 use super::account::{self, AccountError};
+use super::protected;
 use super::repo::{self, RepoError};
 
 /// The pipe the host and the service use.
@@ -141,14 +142,32 @@ fn plain(path: &Path) -> PathBuf {
 
 /// Carries out a request and returns the reply line (without a newline).
 pub fn handle(request: Request) -> String {
+    let account = account::SANDBOX_ACCOUNT;
     let result = match &request {
-        Request::Grant(folder) => repo::grant(folder, account::SANDBOX_ACCOUNT),
-        Request::Revoke(folder) => repo::revoke(folder, account::SANDBOX_ACCOUNT),
+        Request::Grant(folder) => grant_with_protection(folder, account),
+        Request::Revoke(folder) => revoke_with_protection(folder, account),
     };
     match result {
         Ok(()) => "OK".to_owned(),
         Err(error) => format!("ERR {}", one_line(&error.to_string())),
     }
+}
+
+/// Grants access to the folder, then denies writes to the protected paths that exist.
+fn grant_with_protection(folder: &Path, account: &str) -> Result<(), RepoError> {
+    repo::grant(folder, account)?;
+    for path in protected::existing(folder) {
+        repo::deny_write(&path, account)?;
+    }
+    Ok(())
+}
+
+/// Removes the protected-path denies and the folder grant.
+fn revoke_with_protection(folder: &Path, account: &str) -> Result<(), RepoError> {
+    for path in protected::existing(folder) {
+        repo::revoke(&path, account)?;
+    }
+    repo::revoke(folder, account)
 }
 
 fn one_line(text: &str) -> String {

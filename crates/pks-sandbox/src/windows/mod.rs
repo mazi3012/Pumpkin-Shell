@@ -8,5 +8,6 @@
 
 pub mod account;
 pub mod pipe;
+pub mod protected;
 pub mod repo;
 pub mod service;

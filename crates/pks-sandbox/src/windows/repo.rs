@@ -15,9 +15,9 @@ use std::ptr;
 
 use ::windows::Win32::Foundation::{HLOCAL, LocalFree};
 use ::windows::Win32::Security::Authorization::{
-    EXPLICIT_ACCESS_W, GRANT_ACCESS, GetNamedSecurityInfoW, NO_MULTIPLE_TRUSTEE, REVOKE_ACCESS,
-    SE_FILE_OBJECT, SetEntriesInAclW, SetNamedSecurityInfoW, TRUSTEE_IS_SID, TRUSTEE_IS_USER,
-    TRUSTEE_W,
+    DENY_ACCESS, EXPLICIT_ACCESS_W, GRANT_ACCESS, GetNamedSecurityInfoW, NO_MULTIPLE_TRUSTEE,
+    REVOKE_ACCESS, SE_FILE_OBJECT, SetEntriesInAclW, SetNamedSecurityInfoW, TRUSTEE_IS_SID,
+    TRUSTEE_IS_USER, TRUSTEE_W,
 };
 use ::windows::Win32::Security::{ACE_FLAGS, ACL, DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
 use ::windows::core::{PCWSTR, PWSTR};
@@ -30,6 +30,11 @@ use super::account::{self, AccountError};
 const MODIFY_MASK: u32 = 0x0012_0089 | 0x0012_0116 | 0x0012_00A0 | 0x0001_0000;
 /// OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE: files and folders below get the entry.
 const INHERIT_BOTH: u32 = 0x1 | 0x2;
+/// What a deny-write entry blocks: FILE_WRITE_DATA (0x2), FILE_APPEND_DATA (0x4),
+/// FILE_WRITE_EA (0x10), FILE_WRITE_ATTRIBUTES (0x100), FILE_DELETE_CHILD (0x40), DELETE (0x10000).
+/// FILE_GENERIC_WRITE is not used: it also contains SYNCHRONIZE and READ_CONTROL, and
+/// denying those stops ordinary reads.
+const WRITE_DENY_MASK: u32 = 0x0001_0156;
 
 /// Why a repo access change failed.
 #[derive(Debug, thiserror::Error)]
@@ -51,6 +56,15 @@ pub enum RepoError {
 /// Fails when the account does not exist, or when the access list cannot be read or written.
 pub fn grant(folder: &Path, account: &str) -> Result<(), RepoError> {
     change(folder, account, GRANT_ACCESS, MODIFY_MASK, INHERIT_BOTH)
+}
+
+/// Denies the account write access to a folder or file, and to everything inside a folder.
+/// Reading stays allowed. A deny entry beats the Modify entry from `grant`.
+///
+/// # Errors
+/// Fails when the account does not exist, or when the access list cannot be read or written.
+pub fn deny_write(path: &Path, account: &str) -> Result<(), RepoError> {
+    change(path, account, DENY_ACCESS, WRITE_DENY_MASK, INHERIT_BOTH)
 }
 
 /// Removes the account's entries from the folder's access list.
