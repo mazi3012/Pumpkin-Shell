@@ -11,6 +11,7 @@
 
 ### Fixed
 - On Windows, `kiro` refuses before printing a banner that claimed a sandbox, and before starting the dashboard server.
+- Windows sandbox account (Phase 16a, in progress): `pumpkin-shell windows install` and `uninstall` (run as administrator). They are not yet connected to `kiro`.
 
 ## 1.0.5 - 2026-12-01
 ### Added

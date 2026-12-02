@@ -19,6 +19,8 @@ mod restore;
 mod review;
 mod scan;
 mod watch;
+#[cfg(windows)]
+mod windows_account;
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -232,6 +234,12 @@ Leave out the folder to choose it in a window (needs zenity).")]
         #[command(subcommand)]
         command: LogCommand,
     },
+    /// Windows sandbox account: install or uninstall (run as administrator).
+    #[cfg(windows)]
+    Windows {
+        #[command(subcommand)]
+        command: windows_account::WindowsCommand,
+    },
 }
 
 #[derive(Subcommand)]
@@ -365,6 +373,8 @@ fn main() -> ExitCode {
         Some(Command::Allow { domain }) => policy::allow_domain(&domain),
         Some(Command::AllowWrite { session, path }) => review::allow_write(&session, &path),
         Some(Command::Trust { path }) => policy::trust(&path),
+        #[cfg(windows)]
+        Some(Command::Windows { command }) => windows_account::run(command),
         Some(Command::Policy {
             command: PolicyCommand::Check { path },
         }) => policy::check(&path),

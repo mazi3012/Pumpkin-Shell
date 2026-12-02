@@ -1,0 +1,382 @@
+//! The request pipe between the host and the Pumpkin-Shell service (Phase 16a,
+//! step 16.3). The host sends one line, `GRANT <folder>` or `REVOKE <folder>`, and
+//! the service answers `OK` or `ERR <reason>`.
+//!
+//! Access: the pipe's security descriptor allows only SYSTEM, Administrators, and the
+//! account that installed the service. The sandbox account has no entry, so the
+//! sandbox cannot ask for access itself. Requests are also checked: an absolute
+//! path to an existing folder, not a drive root and not a Windows or Program
+//! Files location.
+
+use std::mem::size_of;
+use std::path::{Path, PathBuf};
+
+use ::windows::Win32::Foundation::{
+    CloseHandle, GENERIC_READ, GENERIC_WRITE, HANDLE, HLOCAL, LocalFree,
+};
+use ::windows::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
+use ::windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+use ::windows::Win32::Storage::FileSystem::{
+    CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_SHARE_NONE,
+    FlushFileBuffers, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, ReadFile, WriteFile,
+};
+use ::windows::Win32::System::Pipes::{
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE,
+    PIPE_WAIT,
+};
+use ::windows::core::PCWSTR;
+
+use super::account::{self, AccountError};
+use super::grant_log::GrantLog;
+use super::owner;
+use super::protected;
+use super::repo::{self, RepoError};
+
+/// The pipe the host and the service use.
+pub const PIPE_NAME: &str = r"\\.\pipe\pumpkin-shell-service";
+/// Longest request line accepted.
+const LINE_MAX: usize = 4096;
+/// SDDL revision 1, the only one defined.
+const SDDL_REVISION_1: u32 = 1;
+/// Error code: a client connected before ConnectNamedPipe was called.
+const ERROR_PIPE_CONNECTED: u32 = 535;
+
+/// A request from the host.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Request {
+    /// Give the sandbox account access to a folder.
+    Grant(PathBuf),
+    /// Remove the sandbox account's access to a folder.
+    Revoke(PathBuf),
+}
+
+/// Why a pipe operation failed.
+#[derive(Debug, thiserror::Error)]
+pub enum PipeError {
+    /// The request line is not one this service understands.
+    #[error("{0}")]
+    BadRequest(String),
+    /// The access change failed.
+    #[error(transparent)]
+    Repo(#[from] RepoError),
+    /// A Windows call failed.
+    #[error("{context}: {message}")]
+    Api {
+        context: &'static str,
+        message: String,
+    },
+    /// The account layer failed.
+    #[error(transparent)]
+    Account(#[from] AccountError),
+}
+
+/// Parses one request line. Only the exact words `GRANT` and `REVOKE` are accepted.
+///
+/// # Errors
+/// Returns `BadRequest` for an unknown word, a relative or unusable path, or a control character.
+pub fn parse_request(line: &str) -> Result<Request, PipeError> {
+    let line = line.trim_end_matches(['\r', '\n']);
+    if line.chars().any(char::is_control) {
+        return Err(PipeError::BadRequest(
+            "the request has a control character".to_owned(),
+        ));
+    }
+    let (word, rest) = line
+        .split_once(' ')
+        .ok_or_else(|| PipeError::BadRequest("expected GRANT or REVOKE and a folder".to_owned()))?;
+    let folder = check_folder(Path::new(rest))?;
+    match word {
+        "GRANT" => Ok(Request::Grant(folder)),
+        "REVOKE" => Ok(Request::Revoke(folder)),
+        _ => Err(PipeError::BadRequest(format!("unknown request '{word}'"))),
+    }
+}
+
+/// Checks that a path is an absolute, existing folder that is not a drive root and
+/// not inside the Windows or Program Files folders.
+///
+/// # Errors
+/// Returns `BadRequest` with the reason when a check fails.
+pub fn check_folder(path: &Path) -> Result<PathBuf, PipeError> {
+    if !path.is_absolute() {
+        return Err(PipeError::BadRequest(
+            "the folder must be an absolute path".to_owned(),
+        ));
+    }
+    let canonical = std::fs::canonicalize(path)
+        .map_err(|_| PipeError::BadRequest("the folder does not exist".to_owned()))?;
+    if !canonical.is_dir() {
+        return Err(PipeError::BadRequest("the path is not a folder".to_owned()));
+    }
+    if canonical.parent().is_none() {
+        return Err(PipeError::BadRequest(
+            "a drive root cannot be shared".to_owned(),
+        ));
+    }
+    let lowered = plain(&canonical).display().to_string().to_ascii_lowercase();
+    for var in [
+        "SystemRoot",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "ProgramData",
+    ] {
+        if let Some(value) = std::env::var_os(var) {
+            let base = plain(Path::new(&value))
+                .display()
+                .to_string()
+                .to_ascii_lowercase();
+            let base = base.trim_end_matches('\\').to_owned();
+            if !base.is_empty() && (lowered == base || lowered.starts_with(&format!("{base}\\"))) {
+                return Err(PipeError::BadRequest(format!(
+                    "a folder under {var} cannot be shared"
+                )));
+            }
+        }
+    }
+    Ok(plain(&canonical))
+}
+
+/// The path without the `\\?\` prefix that `canonicalize` adds.
+fn plain(path: &Path) -> PathBuf {
+    let text = path.display().to_string();
+    PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(&text))
+}
+
+/// Carries out a request and returns the reply line (without a newline).
+///
+/// A grant is recorded before it is applied, so a crash in between is repaired at the
+/// next service start. A revoke resets the ownership of files the sandbox created, and
+/// then drops the record.
+pub fn handle(request: Request, log: &GrantLog, owner_sid: &str) -> String {
+    let result = match &request {
+        Request::Grant(folder) => log
+            .record(folder)
+            .map_err(|e| PipeError::Api {
+                context: "record the grant",
+                message: e.to_string(),
+            })
+            .and_then(|()| {
+                grant_with_protection(folder, account::SANDBOX_ACCOUNT).map_err(PipeError::from)
+            }),
+        Request::Revoke(folder) => revoke_and_reset(folder, log, owner_sid),
+    };
+    match result {
+        Ok(()) => "OK".to_owned(),
+        Err(error) => format!("ERR {}", one_line(&error.to_string())),
+    }
+}
+
+/// Grants access to the folder, then denies writes to the protected paths that exist.
+fn grant_with_protection(folder: &Path, account: &str) -> Result<(), RepoError> {
+    repo::grant(folder, account)?;
+    for path in protected::existing(folder) {
+        repo::deny_write(&path, account)?;
+    }
+    Ok(())
+}
+
+/// Removes the protected-path denies and the folder grant, gives the sandbox account's
+/// files back to the owner, and drops the record.
+fn revoke_and_reset(folder: &Path, log: &GrantLog, owner_sid: &str) -> Result<(), PipeError> {
+    revoke_with_protection(folder, account::SANDBOX_ACCOUNT)?;
+    reset_for_sandbox(folder, owner_sid)?;
+    log.remove(folder).map_err(|e| PipeError::Api {
+        context: "remove the grant record",
+        message: e.to_string(),
+    })
+}
+
+fn revoke_with_protection(folder: &Path, account: &str) -> Result<(), RepoError> {
+    for path in protected::existing(folder) {
+        repo::revoke(&path, account)?;
+    }
+    repo::revoke(folder, account)
+}
+
+fn reset_for_sandbox(folder: &Path, owner_sid: &str) -> Result<(), PipeError> {
+    let sandbox = account::lookup_account_sid(account::SANDBOX_ACCOUNT)?
+        .ok_or_else(|| PipeError::BadRequest("the sandbox account does not exist".to_owned()))?;
+    owner::reset_owner(folder, &sandbox, owner_sid).map_err(|e| PipeError::Api {
+        context: "reset the owner",
+        message: e.to_string(),
+    })
+}
+
+/// Undoes grants left behind by a stopped service or a crash. Called at service start.
+/// A folder whose repair fails stays on the record, so the next start tries again.
+///
+/// # Errors
+/// Fails only when the record itself cannot be read.
+pub fn repair(log: &GrantLog, owner_sid: &str) -> Result<usize, PipeError> {
+    let mut repaired = 0;
+    for folder in log.list().map_err(|e| PipeError::Api {
+        context: "read the grant record",
+        message: e.to_string(),
+    })? {
+        if revoke_and_reset(&folder, log, owner_sid).is_ok() {
+            repaired += 1;
+        }
+    }
+    Ok(repaired)
+}
+fn one_line(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
+/// Serves exactly one client: reads one request, answers it, and disconnects.
+/// Returns the request that was served, or the error that ended the exchange.
+///
+/// `owner_sid` is the SID text of the account allowed to use the pipe.
+///
+/// # Errors
+/// Fails when the pipe cannot be created or the client cannot be served.
+pub fn serve_one(owner_sid: &str, log: &GrantLog) -> Result<String, PipeError> {
+    let pipe = create_pipe(owner_sid)?;
+    // SAFETY: `pipe` is a valid server handle. ConnectNamedPipe waits for one client.
+    let connected = unsafe { ConnectNamedPipe(pipe.0, None) };
+    if let Err(error) = connected
+        && error.code().0 as u32 & 0xFFFF != ERROR_PIPE_CONNECTED
+    {
+        return Err(PipeError::Api {
+            context: "ConnectNamedPipe",
+            message: error.to_string(),
+        });
+    }
+    let line = read_line(pipe.0)?;
+    let reply = match parse_request(&line) {
+        Ok(request) => handle(request, log, owner_sid),
+        Err(error) => format!("ERR {}", one_line(&error.to_string())),
+    };
+    write_all(pipe.0, format!("{reply}\n").as_bytes())?;
+    // Wait until the client has read the reply. Disconnecting first would discard it.
+    // SAFETY: the handle is a connected server pipe.
+    let _ = unsafe { FlushFileBuffers(pipe.0) };
+    // SAFETY: the handle is a connected server pipe, and this is the documented order.
+    let _ = unsafe { DisconnectNamedPipe(pipe.0) };
+    Ok(line)
+}
+
+/// Sends one request to the service and returns its reply line.
+///
+/// # Errors
+/// Fails when the pipe cannot be opened or the reply cannot be read.
+pub fn send(request_line: &str) -> Result<String, PipeError> {
+    let name = wide(PIPE_NAME);
+    // SAFETY: the name buffer lives until CreateFileW returns.
+    let client = unsafe {
+        CreateFileW(
+            PCWSTR(name.as_ptr()),
+            GENERIC_READ.0 | GENERIC_WRITE.0,
+            FILE_SHARE_NONE,
+            None,
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            None,
+        )
+    }
+    .map_err(|e| PipeError::Api {
+        context: "CreateFileW (pipe)",
+        message: e.to_string(),
+    })?;
+    let client = Handle(client);
+    write_all(client.0, format!("{request_line}\n").as_bytes())?;
+    read_line(client.0)
+}
+
+/// A handle closed when dropped.
+struct Handle(HANDLE);
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        // SAFETY: the handle came from a Windows call that opens it, and is closed once.
+        let _ = unsafe { CloseHandle(self.0) };
+    }
+}
+
+/// Creates the server end of the pipe with the access rule for `owner_sid`.
+fn create_pipe(owner_sid: &str) -> Result<Handle, PipeError> {
+    // Only SYSTEM (SY), Administrators (BA) and the owner account get access.
+    let sddl = format!("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;{owner_sid})");
+    let sddl_wide = wide(&sddl);
+    let mut descriptor = PSECURITY_DESCRIPTOR::default();
+    // SAFETY: the SDDL buffer lives for the call; the descriptor is freed below.
+    unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            PCWSTR(sddl_wide.as_ptr()),
+            SDDL_REVISION_1,
+            &mut descriptor,
+            None,
+        )
+    }
+    .map_err(|e| PipeError::Api {
+        context: "ConvertStringSecurityDescriptorToSecurityDescriptorW",
+        message: e.to_string(),
+    })?;
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: u32::try_from(size_of::<SECURITY_ATTRIBUTES>()).unwrap_or(0),
+        lpSecurityDescriptor: descriptor.0,
+        bInheritHandle: false.into(),
+    };
+    let name = wide(PIPE_NAME);
+    // SAFETY: the name and the attributes (which point at the descriptor) live until
+    // the call returns. The descriptor is copied by CreateNamedPipeW.
+    let created = unsafe {
+        CreateNamedPipeW(
+            PCWSTR(name.as_ptr()),
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+            1,
+            u32::try_from(LINE_MAX).unwrap_or(0),
+            u32::try_from(LINE_MAX).unwrap_or(0),
+            0,
+            Some(&attributes),
+        )
+    };
+    // SAFETY: the descriptor came from ConvertStringSecurityDescriptor... and is freed once.
+    let _ = unsafe { LocalFree(Some(HLOCAL(descriptor.0))) };
+    if created.is_invalid() {
+        return Err(PipeError::Api {
+            context: "CreateNamedPipeW",
+            message: "the pipe could not be created".to_owned(),
+        });
+    }
+    Ok(Handle(created))
+}
+
+/// Reads bytes up to a newline or the length limit, without the newline.
+fn read_line(handle: HANDLE) -> Result<String, PipeError> {
+    let mut line = Vec::new();
+    let mut byte = [0u8; 1];
+    while line.len() < LINE_MAX {
+        let mut read = 0u32;
+        // SAFETY: `byte` is a one-byte buffer that lives for the call.
+        let result = unsafe { ReadFile(handle, Some(&mut byte), Some(&mut read), None) };
+        if result.is_err() || read == 0 {
+            break;
+        }
+        if byte[0] == b'\n' {
+            break;
+        }
+        line.push(byte[0]);
+    }
+    String::from_utf8(line)
+        .map_err(|_| PipeError::BadRequest("the request is not UTF-8".to_owned()))
+}
+
+/// Writes all bytes to the pipe.
+fn write_all(handle: HANDLE, bytes: &[u8]) -> Result<(), PipeError> {
+    let mut written = 0u32;
+    // SAFETY: `bytes` lives for the call.
+    unsafe { WriteFile(handle, Some(bytes), Some(&mut written), None) }.map_err(|e| {
+        PipeError::Api {
+            context: "WriteFile",
+            message: e.to_string(),
+        }
+    })
+}
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
+}

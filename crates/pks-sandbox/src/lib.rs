@@ -11,6 +11,9 @@ pub mod spec;
 
 #[cfg(target_os = "linux")]
 pub mod linux;
+/// Windows backend pieces (Phase 16). Step 16a adds the sandbox account only.
+#[cfg(windows)]
+pub mod windows;
 
 pub use spec::{Bind, IdeInstall, LaunchSpec, Roots};
 
