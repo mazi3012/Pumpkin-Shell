@@ -8,8 +8,9 @@ AI in the IDE can read and change the project, but it cannot reach your SSH
 keys, cloud logins, host files outside the project, or the internet except
 through a checked proxy.
 
-Version 1.0.5 supports **Linux** and **Kiro**. Windows, VS Code, Cursor and
-Windsurf come after the first release.
+Version 1.0.5 supports **Linux** and **Kiro**. The Windows sandbox, VS Code,
+Cursor and Windsurf come after the first release. A Windows download without
+the sandbox is in preview: see [Install on Windows](#install-on-windows-preview-no-sandbox-yet).
 
 License: MIT (see [LICENSE](LICENSE)).
 
@@ -189,6 +190,59 @@ The release notes and the escape corpus are in
 [docs/THREAT-MODEL.md](docs/THREAT-MODEL.md).
 
 ---
+
+## Install on Windows (preview, no sandbox yet)
+
+**Read this first.** The Windows sandbox is not built yet (it is Phase 16).
+On Windows, `pumpkin-shell kiro` stops with a "Linux-only" message and `doctor`
+does not run. What the Windows download gives you today is the command-line
+program. CI builds it on Windows and runs `scan --ci` on it; other commands
+have not been checked on Windows. If you want the sandbox, use Linux.
+
+**Windows will show a warning.** The download is not signed with a Windows
+(Authenticode) certificate yet, so Microsoft Defender SmartScreen may say
+"Windows protected your PC" and name an unknown publisher the first time you
+run it. That is what Windows shows for any new unsigned program. It does not by
+itself mean the file is bad, and the warning going away would not prove the file
+is good. The checks below are what tell you where the file came from.
+
+**Smart App Control.** If your PC has Smart App Control turned on, Windows can
+block an unsigned program with no "run anyway" button. Users of other unsigned
+tools report that the only way around it is to turn Smart App Control off for
+the whole PC. We do not suggest that. If that is your case, wait for a signed
+build, or use Linux.
+
+The first release that includes the Windows zip has not been published yet, so
+the commands below work only once it is. Until then, build from source.
+
+```powershell
+# Download the installer, read it, then run it. Do not pipe it into iex.
+Invoke-WebRequest https://github.com/mazi3012/Pumpkin-Shell/releases/latest/download/install.ps1 -OutFile install.ps1
+notepad install.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+The installer downloads the zip, checks its SHA-256 and (when
+[cosign](https://github.com/sigstore/cosign/releases) is installed) its
+Sigstore signature, and refuses to install if either check fails. It asks
+before it copies three files to `%LOCALAPPDATA%\Programs\Pumpkin-Shell` and adds
+that folder to your user PATH. It needs no administrator rights and installs no
+service. Without cosign it can only prove the file was not corrupted, not who
+built it, and it says so. To undo it: `.\install.ps1 -Uninstall`.
+
+To check the zip yourself with cosign:
+
+```powershell
+$files = 'pumpkin-shell_windows_x86_64.zip', 'pumpkin-shell_windows_x86_64.zip.sigstore.json'
+$files | ForEach-Object { Invoke-WebRequest "https://github.com/mazi3012/Pumpkin-Shell/releases/latest/download/$_" -OutFile $_ }
+cosign verify-blob --bundle pumpkin-shell_windows_x86_64.zip.sigstore.json `
+  --certificate-identity-regexp 'https://github.com/mazi3012/[Pp]umpkin-[Ss]hell/.github/workflows/release.yml@refs/tags/v.*' `
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com `
+  pumpkin-shell_windows_x86_64.zip
+```
+
+A Scoop bucket is planned. A Scoop manifest needs the SHA-256 of a published
+zip, so it is added after the first Windows release.
 
 ## Use it
 
@@ -384,7 +438,9 @@ flowchart LR
 | 15 | Exec and connect monitor | done |
 | 18 | v1.0 release: corpus, signed packages, threat model | done (v1.0.0, patch 1.0.5) |
 | 19 | Live local dashboard (Pumpkin-Shell Watch) | done |
-| 6, 13, 16, 17 | Windows and other IDEs | after the first release |
+| 6 | Windows proof of concept (separate user, job object, firewall rules) | done; findings in [docs/poc/windows-kiro.md](docs/poc/windows-kiro.md) |
+| 21 | Windows download: zip, hash, Sigstore, PowerShell installer | in progress (no sandbox on Windows) |
+| 13, 16, 17 | Other IDEs, Windows sandbox, Windows parity | after the first release |
 
 The decisions and their reasons are in [docs/DECISIONS.md](docs/DECISIONS.md).
 The full design is in [docs/PRD.md](docs/PRD.md). The roadmap is in

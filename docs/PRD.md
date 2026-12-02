@@ -251,7 +251,7 @@ The shared Rust core holds the proxy, mirror, detection engine, log, policy, bro
 - **Linux:** no root at runtime. Kernel 5.13+ (6.7+ recommended), bwrap 0.8+.
 - **Windows (after the first release):** admin once at install; none per session.
 - **Performance:** launch overhead <1 s; mirror <+15% latency warm; auditing <5% on `npm test`; IDE feels native.
-- **Privacy / supply chain:** no telemetry; `cargo-deny`, `cargo-audit`, `cargo vet` in CI; signed releases (cosign + SLSA on Linux; Authenticode MSI and service on Windows); no `curl | sh` installer.
+- **Privacy / supply chain:** no telemetry; `cargo-deny`, `cargo-audit`, `cargo vet` in CI; signed releases (cosign + SLSA on Linux; Authenticode MSI and service on Windows); no `curl | sh` installer. Until an Authenticode certificate exists, the Windows release is a zip signed with cosign (Sigstore) with a SHA-256 file, installed by a PowerShell script the user downloads and reads before running (never piped into `iex`). The README states that Windows shows a SmartScreen warning for an unsigned download, and that Smart App Control can block it.
 
 ## 10. Success metrics
 

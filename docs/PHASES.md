@@ -30,6 +30,7 @@ Ordered roadmap for building v1.0. Work one phase at a time, in number order. A 
 | 18 | v1.0 release (first release: Linux, Kiro) | T16 | Linux | **v1.0** | released: v1.0.0 (PR #16, 2026-11-22), patches to v1.0.4, and v1.0.5 (PR #36; tag and signed packages 2026-12-01, Latest). Corpus v1 32/32 passed 2026-12-01. Open: the done-when install check on Ubuntu 24.04 (under 5 minutes) is not verified |
 | 19 | Local dashboard (after first release) | FR-DASH | Linux | | done (Pumpkin-Shell Watch; tests and screenshot 2026-11-22) |
 | 20 | Publish a sandbox port to the host (after 1.0.3) | FR-PUB | Linux | | done (PR #23, #26, #27, #28, #29, #30, #31, #32, #33 merged; 20.1 to 20.8 built; CI green) |
+| 21 | Windows free distribution (zip, hash, Sigstore, PowerShell install, Scoop) | PRD §9 | Windows | | in-progress: branch `phase-21-windows-distribution`; the Windows exe has only the commands that run on Windows today (no sandbox, no `doctor`) |
 
 **First-release scope (set 2026-11-21, see DECISIONS.md):** Linux and Kiro only. Phases 6, 13, 16 and 17 are deferred until after the first release. Phase 6 keeps its number, and it is out of order on purpose. The PRD runs the Windows proof of concept early, so the design can change before anything depends on it. Nothing in the first release waits on Phase 6.
 
@@ -449,3 +450,23 @@ Extra, not in the original list: clipboard copy out and paste in, each after a d
 20.8. Security tests for the popup path: a sandbox process cannot open a host port by itself; a port the sandbox binds to 0.0.0.0 is still relayed only to host 127.0.0.1; a second port needs its own approval; a sandbox process that writes a fake port name into a file does not change what the popup shows. **Built:** four tests in `ide::sharing_tests`: `a_sandbox_process_cannot_open_a_host_port_by_itself`, `an_approved_share_listens_on_loopback_only` (also checks the machine's own outside address is refused), `a_second_port_needs_its_own_approval`, `the_popup_text_is_built_from_the_port_number_only`. Two deliberate breaks were each caught: a share bound to 0.0.0.0, and a host listener opened on detection.
 
 **Done when:** a game started by the agent in the sandbox opens at `http://127.0.0.1:<port>/` on the host after approval, nothing else is reachable, and the share ends with the session.
+
+---
+
+## Phase 21: Windows free distribution (zip, hash, Sigstore, PowerShell install, Scoop)
+
+**Goal:** a free, checkable way to install the Windows `pumpkin-shell.exe` from GitHub Releases, with an honest README. This does not make the Windows sandbox work: `kiro` and `doctor` still stop with "Linux-only until Phase 16". What CI checks on `windows-latest` today: the whole workspace builds and its tests pass, and `scan --ci` runs on two fixtures. Other commands on Windows are not checked.
+
+21.1. Release workflow builds `pumpkin-shell_windows_x86_64.zip` (exe, LICENSE, README) on `windows-latest`, checks the tag against `Cargo.toml`, and adds it to the cosign signing, the SLSA subjects and a `.sha256` file.
+21.2. `packaging/windows/install.ps1`: downloads the zip and its `.sha256`, checks the hash (fail closed), checks the Sigstore bundle when `cosign` is installed, asks before changing the user PATH, installs to `%LOCALAPPDATA%\Programs\Pumpkin-Shell` with no admin rights. `-Uninstall` undoes it. `-Source <folder>` installs from a folder of already downloaded files.
+21.3. Scoop manifest. **Blocked:** a manifest needs the real hash of a published zip. It is added after the first Windows release, from that release's `.sha256`.
+21.4. README: Windows install section, what works on Windows, how to check the download, and a plain statement that Windows shows a SmartScreen warning for an unsigned download and that Smart App Control can block it.
+
+**Done when:**
+- The install script refuses a zip whose hash does not match, tested.
+- The install script installs from a folder, refuses unexpected zip entries, adds and removes the PATH entry (restored exactly), and runs the installed exe, tested on this machine with a stand-in exe.
+- The real `pumpkin-shell.exe` installs and runs `--version` (needs a Windows build: this PC has no MSVC linker yet, so it is checked on the first release).
+- The release workflow is checked on a real tag (needs the user's go-ahead: a tag publishes a release).
+- CI is green on both runners.
+
+**Not verified until a release is made:** the Windows job in `release.yml`, the cosign check of the zip, and the Scoop manifest.
