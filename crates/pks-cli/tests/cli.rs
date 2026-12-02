@@ -56,6 +56,7 @@ fn kiro_is_a_one_word_shortcut_that_takes_a_path() {
     assert!(stdout.contains("kiro [OPTIONS] [PATH]"), "{stdout}");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn kiro_without_a_folder_and_without_zenity_names_the_command_to_run() {
     // With no zenity on PATH, no window can open. The command must say what to type.
@@ -72,6 +73,26 @@ fn kiro_without_a_folder_and_without_zenity_names_the_command_to_run() {
         stderr.contains("pumpkin-shell kiro /yourfolderhere"),
         "{stderr}"
     );
+}
+
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn kiro_on_windows_refuses_without_claiming_a_sandbox_or_starting_a_dashboard() {
+    // Phase 16 is not built: the Windows build must not print a sandbox banner or start a server.
+    let out = Command::new(env!("CARGO_BIN_EXE_pumpkin-shell"))
+        .args(["kiro", "."])
+        .env("NO_COLOR", "1")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let all = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(all.contains("Linux-only"), "{all}");
+    assert!(!all.contains("Sandbox on"), "{all}");
+    assert!(!all.contains("Dashboard"), "{all}");
 }
 
 #[test]

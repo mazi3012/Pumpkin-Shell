@@ -70,6 +70,7 @@ pub fn run(port: u16) -> ExitCode {
 ///
 /// # Errors
 /// Fails when the data directory is unknown or the port is in use.
+#[cfg(target_os = "linux")]
 pub fn start_in_background(port: u16) -> Result<u16, String> {
     let Some(data) = pks_core::paths::data_dir(&pks_core::paths::process_env) else {
         return Err("cannot find your data directory (is HOME set?)".to_owned());

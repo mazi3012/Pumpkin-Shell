@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- Windows preview download (Phase 21): `pumpkin-shell_windows_x86_64.zip`, a
+  `.sha256` file, a Sigstore bundle and a PowerShell installer (`install.ps1`),
+  all attached to the release and signed with cosign. The zip has no Windows
+  sandbox yet, and it is not signed with an Authenticode certificate, so Windows
+  shows a SmartScreen warning. The README says so.
+
+### Fixed
+- On Windows, `kiro` refuses before printing a banner that claimed a sandbox, and before starting the dashboard server.
+
 ## 1.0.5 - 2026-12-01
 ### Added
 - Port popup. When a program the agent starts inside the sandbox opens a local
