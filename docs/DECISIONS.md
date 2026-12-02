@@ -205,3 +205,14 @@ Record every product or architecture decision here with a date. Never delete ent
 | Q5 | Is a Windows machine or VM available for Tasks 3, 14, 15? | Windows work |
 | Q6 | ~~License (Apache-2.0, MIT, dual, or AGPL)?~~ **Answered 2026-11-22: MIT** (`LICENSE`, `Cargo.toml`) | Public repo, crate metadata |
 | Q7 | Webhook TLS. **Decided 2026-11-21: option (c), webhook output removed for v1. See the decision above.** | Phase 11 step 11.4 (deferred) |
+
+## 2026-12-02: Phase 16b step 16.5, network filters (WFP)
+
+- **Source checked:** `windows` 0.101.0 source in the Cargo registry (WFP functions and structs, feature `Win32_NetworkManagement_WindowsFilteringPlatform` and `Win32_System_Rpc`). Microsoft Learn "ALE Layers" (fetched 2026-12-02): AUTH_CONNECT matches the first UDP packet to each remote address and port; RESOURCE_ASSIGNMENT matches bind operations, explicit or implicit.
+- **Ports:** the sandbox account may connect over TCP to `127.0.0.1:3129` (egress proxy) and `127.0.0.1:3130` (mirror). Nothing else is permitted. The ports come from the existing code (`dashboard/mod.rs`, `pks-detect/monitor.rs`).
+- **Filters:** a dynamic WFP session (filters are removed when the engine closes or the process dies). Provider and sublayer use fixed GUIDs. Permit weight 10, block weight 1.
+- **TCP:** block on AUTH_CONNECT_V4 and V6 for the account. Permits on AUTH_CONNECT_V4 for the two loopback ports.
+- **UDP:** the connect layer did not stop UDP datagrams in testing (a first send to `127.0.0.1:53` and `127.0.0.1:3131` was allowed). The block is therefore also set on RESOURCE_ASSIGNMENT_V4 and V6 for UDP. This blocks every UDP socket the account binds, DNS included, which is stricter than DNS only. Kiro or a tool that needs UDP will fail under the sandbox; a permit would be a new decision.
+- **Test:** `crates/pks-sandbox/tests/windows_network.rs` runs elevated as the sandbox account, with a control for each probe made before the filters and as the owner.
+- **Not done in 16.5:** the PRD says each blocked attempt raises NET-DIRECT-CONNECT. That needs WFP audit events, and it is not built. The Phase 6 firewall rules are still in place until the cleanup commit.
+- **Unverified:** whether a sandbox process resolves names through the DNS client service (not the account's own socket). If it does, the block on the account does not stop resolution in that path. Not tested.
