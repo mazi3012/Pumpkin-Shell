@@ -465,7 +465,9 @@ Extra, not in the original list: clipboard copy out and paste in, each after a d
 **Done when:**
 - The install script refuses a zip whose hash does not match, tested.
 - The install script installs from a folder, refuses unexpected zip entries, adds and removes the PATH entry (restored exactly), and runs the installed exe, tested on this machine with a stand-in exe.
-- The real `pumpkin-shell.exe` installs and runs `--version` (needs a Windows build: this PC has no MSVC linker yet, so it is checked on the first release).
+- The real `pumpkin-shell.exe` runs on this PC: built with the MSVC Build Tools (2026-12-02), `--version` prints `pumpkin-shell 1.0.5`, `scan --ci` passes the clean fixture and fails the hidden-Unicode fixture with exit 1, and `kiro` refuses with exit 2 and no sandbox banner. Checked 2026-12-02. The installer has not yet been run against the real zip (only a stand-in exe); that needs a release.
+- Found and fixed on this run: on Windows, `kiro .` printed a banner that claimed "Sandbox on" and started the dashboard server before refusing. The Windows path now refuses first. Test: `kiro_on_windows_refuses_without_claiming_a_sandbox_or_starting_a_dashboard`.
+- Found and fixed on this run: gating the Windows path left banner, picker and background-dashboard code unused on Windows. Those items are now Linux-only (`#[cfg(target_os = "linux")]`), so `clippy -D warnings` passes on Windows.
 - The release workflow is checked on a real tag (needs the user's go-ahead: a tag publishes a release).
 - CI is green on both runners.
 

@@ -2,6 +2,7 @@
 
 #[cfg(target_os = "linux")]
 mod ask;
+#[cfg(target_os = "linux")]
 mod banner;
 #[cfg(target_os = "linux")]
 mod broker;
@@ -11,6 +12,7 @@ mod dashboard;
 mod doctor;
 mod ide;
 mod log;
+#[cfg(target_os = "linux")]
 mod picker;
 mod policy;
 mod restore;
@@ -378,9 +380,24 @@ fn main() -> ExitCode {
     }
 }
 
+/// Windows has no sandbox yet (Phase 16). Say so and stop before the banner
+/// (it claims a sandbox) and before the dashboard starts.
+#[cfg(not(target_os = "linux"))]
+fn open_project(
+    ide: ide::Ide,
+    path: Option<PathBuf>,
+    _no_dashboard: bool,
+    publish: Vec<u16>,
+    prompt: bool,
+) -> ExitCode {
+    let path = path.unwrap_or_else(|| PathBuf::from("."));
+    ide::run(ide, &path, &publish, prompt)
+}
+
 /// Opens the project in an IDE. Without a folder, a window asks for one. The
 /// command to type next time is printed first. The dashboard starts on its
 /// port, and the banner shows where it is.
+#[cfg(target_os = "linux")]
 fn open_project(
     ide: ide::Ide,
     path: Option<PathBuf>,

@@ -332,6 +332,7 @@ fn a_session_that_is_not_running_is_shown_as_ended() -> TestResult {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn the_background_start_serves_the_page_on_the_port_it_returns() -> TestResult {
     let port = super::start_in_background(0)?;
