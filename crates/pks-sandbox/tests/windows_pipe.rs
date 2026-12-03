@@ -300,3 +300,45 @@ fn the_password_travels_through_the_pipe_and_never_prints() {
         "the password must never appear in Debug output"
     );
 }
+
+#[test]
+fn a_session_end_ends_a_program_of_the_account_that_is_still_running() {
+    use pks_sandbox::windows::launch::{self, Launch};
+    let _sandbox = common::SandboxAccount::ensure();
+    require_administrator();
+    let secret = match account::stored_password(SANDBOX_ACCOUNT) {
+        Ok(Some(value)) => value,
+        Ok(None) => panic!("no password is stored for {SANDBOX_ACCOUNT}"),
+        Err(error) => panic!("read the stored password: {error}"),
+    };
+    let program = PathBuf::from(r"C:\Windows\System32\PING.EXE");
+    let args = vec!["-n".to_owned(), "120".to_owned(), "127.0.0.1".to_owned()];
+    let running = launch::start(&Launch {
+        account: SANDBOX_ACCOUNT,
+        password: &secret,
+        program: &program,
+        args: &args,
+        directory: Path::new(r"C:\Windows\System32"),
+        env: &[],
+    })
+    .unwrap_or_else(|e| panic!("start ping as {SANDBOX_ACCOUNT}: {e}"));
+    assert_eq!(
+        running.wait(1_000).unwrap_or_else(|e| panic!("wait: {e}")),
+        None,
+        "the program must be running before the session ends"
+    );
+
+    let log = GrantLog::new(log_file());
+    let owner = account::current_user_sid().expect("read the owner SID");
+    let mut session = pipe::Session::new();
+    assert_eq!(
+        pipe::handle(Request::SessionEnd, &log, &owner, &mut session),
+        "OK",
+        "the cleanup must succeed"
+    );
+    assert_eq!(
+        running.wait(10_000).unwrap_or_else(|e| panic!("wait: {e}")),
+        Some(1),
+        "the session end must end the program (exit code 1 is the cleanup's)"
+    );
+}

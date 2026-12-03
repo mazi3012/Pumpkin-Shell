@@ -27,11 +27,14 @@ use ::windows::Win32::System::Pipes::{
 use ::windows::core::PCWSTR;
 
 use super::account::{self, AccountError};
+use super::autostart;
 use super::grant_log::GrantLog;
 use super::network::{self, Engine};
 use super::owner;
+use super::processes;
 use super::protected;
 use super::repo::{self, RepoError};
+use super::tasks;
 
 /// The pipe the host and the service use.
 pub const PIPE_NAME: &str = r"\\.\pipe\pumpkin-shell-service";
@@ -138,9 +141,42 @@ impl Session {
         Ok(())
     }
 
-    /// Removes the network filters. Idempotent.
-    fn end(&mut self) {
+    /// Ends the session: removes the network filters, then cleans up after the account.
+    /// A process started outside the Job Object (WMI, COM, Task Scheduler) is not reached
+    /// by the job, so every process of the account is ended, then its scheduled tasks, Run
+    /// keys and Startup items are removed (PRD FR-DET WIN-PERSIST). Every step runs even
+    /// when an earlier one failed, and the failures are reported together. Idempotent.
+    fn end(&mut self) -> Result<(), PipeError> {
         self.engine = None;
+        clean_up_account()
+    }
+}
+
+/// Ends the sandbox account's processes and removes its tasks and autostart entries.
+fn clean_up_account() -> Result<(), PipeError> {
+    let sid = account::lookup_account_sid(account::SANDBOX_ACCOUNT)?
+        .ok_or_else(|| PipeError::BadRequest("the sandbox account does not exist".to_owned()))?;
+    let sid_text = account::account_sid_text(account::SANDBOX_ACCOUNT)?;
+    let password = account::stored_password(account::SANDBOX_ACCOUNT)?
+        .ok_or_else(|| PipeError::BadRequest("no password is stored for the account".to_owned()))?;
+    let mut failures = Vec::new();
+    if let Err(error) = processes::kill_account_processes(&sid) {
+        failures.push(format!("processes: {error}"));
+    }
+    if let Err(error) = tasks::remove_account_tasks(&sid) {
+        failures.push(format!("scheduled tasks: {error}"));
+    }
+    if let Err(error) = autostart::clear_for_account(account::SANDBOX_ACCOUNT, &password, &sid_text)
+    {
+        failures.push(format!("autostart entries: {error}"));
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(PipeError::Api {
+            context: "session cleanup",
+            message: failures.join("; "),
+        })
     }
 }
 
@@ -254,10 +290,7 @@ pub fn handle(request: Request, log: &GrantLog, owner_sid: &str, session: &mut S
     let result = match &request {
         Request::Password => Ok(()),
         Request::SessionStart => session.start(),
-        Request::SessionEnd => {
-            session.end();
-            Ok(())
-        }
+        Request::SessionEnd => session.end(),
         Request::Grant(folder) => log
             .record(folder)
             .map_err(|e| PipeError::Api {
