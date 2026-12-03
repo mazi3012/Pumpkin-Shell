@@ -512,14 +512,29 @@ mod tests {
         SocketAddr::new(IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34)), 443)
     }
 
-    /// Runs one connection through an engine and returns the status line.
+    /// Runs one connection through an engine and returns the status line. Every socket has a
+    /// timeout, so a relay that never ends fails the test with a clear error instead of hanging.
     fn run(engine: &Engine, request: &[u8]) -> io::Result<String> {
         let (mut client, server) = stream_pair()?;
+        let bound = Some(Duration::from_secs(15));
+        client.set_read_timeout(bound)?;
+        server.set_read_timeout(bound)?;
+        server.set_write_timeout(bound)?;
         client.write_all(request)?;
         let _ = client.shutdown(std::net::Shutdown::Write);
         engine.handle(server);
         let mut reply = String::new();
-        client.read_to_string(&mut reply).ok();
+        if let Err(error) = client.read_to_string(&mut reply)
+            && matches!(
+                error.kind(),
+                io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+            )
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "the relay did not finish within 15 seconds",
+            ));
+        }
         Ok(reply.lines().next().unwrap_or_default().to_owned())
     }
 
