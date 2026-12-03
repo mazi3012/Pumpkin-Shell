@@ -514,7 +514,7 @@ mod tests {
 
     /// Runs one connection through an engine and returns the status line. Every socket has a
     /// timeout, so a relay that never ends fails the test with a clear error instead of hanging.
-    fn run(engine: &Engine, request: &[u8]) -> io::Result<String> {
+    fn run(engine: &Arc<Engine>, request: &[u8]) -> io::Result<String> {
         let (mut client, server) = stream_pair()?;
         let bound = Some(Duration::from_secs(15));
         client.set_read_timeout(bound)?;
@@ -522,7 +522,20 @@ mod tests {
         server.set_write_timeout(bound)?;
         client.write_all(request)?;
         let _ = client.shutdown(std::net::Shutdown::Write);
-        engine.handle(server);
+        // The engine runs on its own thread, so a stall inside it fails this test with a
+        // message after 30 seconds instead of hanging the whole test run (CI, 2026-12-03).
+        let shared = Arc::clone(engine);
+        let (done, finished) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            shared.handle(server);
+            let _ = done.send(());
+        });
+        if finished.recv_timeout(Duration::from_secs(30)).is_err() {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "the engine did not return within 30 seconds",
+            ));
+        }
         let mut reply = String::new();
         if let Err(error) = client.read_to_string(&mut reply)
             && matches!(
@@ -545,7 +558,7 @@ mod tests {
         hold: Duration,
         upstream: SocketAddr,
         resolved: Vec<SocketAddr>,
-    ) -> (Engine, Log) {
+    ) -> (Arc<Engine>, Log) {
         let (sink, log) = events();
         let allow = allow
             .iter()
@@ -561,7 +574,7 @@ mod tests {
             events: sink,
             hold,
         };
-        (Engine::new(config), log)
+        (Arc::new(Engine::new(config)), log)
     }
 
     /// A TCP server that answers one request with a fixed body.
@@ -912,7 +925,7 @@ mod tests {
     fn host_port_engine(
         ports: &[u16],
         upstream: SocketAddr,
-    ) -> (Engine, Log, Arc<StdMutex<Vec<SocketAddr>>>) {
+    ) -> (Arc<Engine>, Log, Arc<StdMutex<Vec<SocketAddr>>>) {
         let (sink, log) = events();
         let seen = Arc::new(StdMutex::new(Vec::new()));
         let config = Config {
@@ -928,7 +941,7 @@ mod tests {
             events: sink,
             hold: ASK_HOLD,
         };
-        (Engine::new(config), log, seen)
+        (Arc::new(Engine::new(config)), log, seen)
     }
 
     #[test]
