@@ -291,10 +291,23 @@ fn install_account() -> Result<String, String> {
         .is_some();
     if !exists {
         account::create(SANDBOX_ACCOUNT).map_err(|error| error.to_string())?;
+        // The first logon creates the profile folder, which the launcher needs. Windows
+        // allows loading a profile only for an administrator, so it is done here.
+        let password = account::stored_password(SANDBOX_ACCOUNT)
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| "the new account has no stored password".to_owned())?;
+        pks_sandbox::windows::autostart::ensure_profile(SANDBOX_ACCOUNT, &password)
+            .map_err(|error| format!("cannot create the profile folder: {error}"))?;
         return Ok(format!("{SANDBOX_ACCOUNT} created"));
     }
     match account::stored_password(SANDBOX_ACCOUNT) {
-        Ok(Some(_)) => Ok(format!("{SANDBOX_ACCOUNT} already installed")),
+        // An account made by an older install may never have logged on, so its profile
+        // folder may be missing. Creating it is safe to repeat.
+        Ok(Some(password)) => {
+            pks_sandbox::windows::autostart::ensure_profile(SANDBOX_ACCOUNT, &password)
+                .map_err(|error| format!("cannot create the profile folder: {error}"))?;
+            Ok(format!("{SANDBOX_ACCOUNT} already installed"))
+        }
         Ok(None) => Err(format!(
             "{SANDBOX_ACCOUNT} exists but was not created by Pumpkin-Shell; nothing was changed"
         )),

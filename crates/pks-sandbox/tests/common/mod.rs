@@ -9,6 +9,7 @@
 use std::sync::Mutex;
 
 use pks_sandbox::windows::account::{self, SANDBOX_ACCOUNT};
+use pks_sandbox::windows::autostart;
 
 /// Users of the account in this test process, and whether this process created it.
 static STATE: Mutex<(usize, bool)> = Mutex::new((0, false));
@@ -31,6 +32,15 @@ impl SandboxAccount {
                         panic!("create the test account {SANDBOX_ACCOUNT}: {error}");
                     }
                     state.1 = true;
+                    // `windows install` creates the profile folder as well, and the launcher
+                    // needs it. A fresh CI runner has never logged on as the account.
+                    let password = match account::stored_password(SANDBOX_ACCOUNT) {
+                        Ok(Some(password)) => password,
+                        other => panic!("read the password of {SANDBOX_ACCOUNT}: {other:?}"),
+                    };
+                    if let Err(error) = autostart::ensure_profile(SANDBOX_ACCOUNT, &password) {
+                        panic!("create the profile of {SANDBOX_ACCOUNT}: {error}");
+                    }
                 }
                 Err(error) => panic!("look up {SANDBOX_ACCOUNT}: {error}"),
             }

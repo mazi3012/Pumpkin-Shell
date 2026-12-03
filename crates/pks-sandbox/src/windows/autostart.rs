@@ -66,6 +66,30 @@ pub fn profile_dir(account: &str, password: &str) -> Result<PathBuf, AutostartEr
     token.profile_dir()
 }
 
+/// Makes sure the account's profile folder exists, and returns it. Windows creates the folder
+/// the first time the account logs on and loads its profile. Until then the folder is missing
+/// and `profile_dir` fails, which would stop the first launch of the IDE. Loading a profile
+/// needs an administrator, so `windows install` calls this, not the launcher.
+///
+/// # Errors
+/// Fails when the account cannot log on, its profile cannot be loaded, or the folder cannot
+/// be read afterwards.
+pub fn ensure_profile(account: &str, password: &str) -> Result<PathBuf, AutostartError> {
+    let token = Logon::new(account, password)?;
+    let mut user = wide(account);
+    let mut info = PROFILEINFOW {
+        dwSize: u32::try_from(size_of::<PROFILEINFOW>()).unwrap_or(0),
+        dwFlags: PI_NOUI,
+        lpUserName: PWSTR(user.as_mut_ptr()),
+        ..Default::default()
+    };
+    // SAFETY: `info` and the name it points to live for the call. The profile is unloaded below.
+    unsafe { LoadUserProfileW(token.0, &mut info) }.map_err(|e| api("LoadUserProfileW", &e))?;
+    // SAFETY: the profile was loaded above with this token, and is unloaded once.
+    let _ = unsafe { UnloadUserProfile(token.0, info.hProfile) };
+    token.profile_dir()
+}
+
 /// Removes the account's autostart entries as the service does at session end: it logs the
 /// account on, loads its profile (so its registry hive is available even when no program is
 /// running), clears the Run and RunOnce values and the Startup folder, and unloads the
