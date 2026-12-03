@@ -3,7 +3,8 @@
 //! unit-tested.
 
 use pks_core::{Finding, RuleId, Severity};
-use serde::Serialize;
+
+use super::report::{Check, Status};
 
 /// Minimum kernel for Landlock and seccomp user notification (PRD §9).
 pub const MIN_KERNEL: (u32, u32) = (5, 13);
@@ -14,57 +15,6 @@ pub const MIN_BWRAP: (u32, u32) = (0, 8);
 
 /// Rule raised when files of the IDE install can be changed by non-root users.
 pub const SYS_IDE_TAMPERABLE: RuleId = RuleId::new("SYS-IDE-TAMPERABLE");
-
-/// Outcome of one check.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Status {
-    Pass,
-    Warn,
-    Fail,
-}
-
-/// Result of one check, with a one-line fix when the check does not pass.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Check {
-    pub name: &'static str,
-    pub status: Status,
-    pub detail: String,
-    pub fix: Option<String>,
-    pub finding: Option<Finding>,
-}
-
-impl Check {
-    fn pass(name: &'static str, detail: impl Into<String>) -> Self {
-        Self {
-            name,
-            status: Status::Pass,
-            detail: detail.into(),
-            fix: None,
-            finding: None,
-        }
-    }
-
-    fn warn(name: &'static str, detail: impl Into<String>, fix: impl Into<String>) -> Self {
-        Self {
-            name,
-            status: Status::Warn,
-            detail: detail.into(),
-            fix: Some(fix.into()),
-            finding: None,
-        }
-    }
-
-    fn fail(name: &'static str, detail: impl Into<String>, fix: impl Into<String>) -> Self {
-        Self {
-            name,
-            status: Status::Fail,
-            detail: detail.into(),
-            fix: Some(fix.into()),
-            finding: None,
-        }
-    }
-}
 
 /// Reads `major.minor` from the start of a version-like string such as
 /// `7.0.0-43-generic` or `bubblewrap 0.9.0`. Returns `None` when no two
