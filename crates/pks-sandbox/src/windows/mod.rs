@@ -9,6 +9,7 @@
 pub mod account;
 pub mod autostart;
 pub mod grant_log;
+pub mod ide;
 pub mod network;
 pub mod owner;
 pub mod pipe;

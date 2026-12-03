@@ -123,3 +123,9 @@ What the probes show:
 - The exit happens before Chromium starts logging (case F), so Kiro quits during its earliest startup code.
 
 Not known yet: the check that makes Kiro quit. The next step is to find it, or to choose a different install location.
+
+### Result: Kiro under Program Files (2026-12-02)
+
+A copy of the real install (7,224 files) made by `copy_ide` into `C:\Program Files\PKS-Test-kiro-real\Kiro` was started as `pks-sandbox` (CreateProcessWithLogonW, the same environment as case A). Kiro was still running after 20 seconds. The test copy was removed afterwards, and its child processes and files were removed with the elevated clean-up.
+
+This fixes the sandboxed install location: the IDE runs from `C:\Program Files`, not from the user's profile.
