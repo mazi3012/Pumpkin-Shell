@@ -7,12 +7,19 @@
 //! keys, and the files in its Startup folder.
 
 use std::fs;
-use std::path::Path;
+use std::mem::size_of;
+use std::path::{Path, PathBuf};
 
-use ::windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_ITEMS, WIN32_ERROR};
+use ::windows::Win32::Foundation::{
+    CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_ITEMS, HANDLE, WIN32_ERROR,
+};
+use ::windows::Win32::Security::{LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT, LogonUserW};
 use ::windows::Win32::System::Registry::{
     HKEY, HKEY_USERS, KEY_READ, KEY_SET_VALUE, RegCloseKey, RegDeleteValueW, RegEnumValueW,
     RegOpenKeyExW,
+};
+use ::windows::Win32::UI::Shell::{
+    GetUserProfileDirectoryW, LoadUserProfileW, PROFILEINFOW, UnloadUserProfile,
 };
 use ::windows::core::{PCWSTR, PWSTR};
 
@@ -25,6 +32,8 @@ const RUN_KEYS: [&str; 2] = [
 const STARTUP_FOLDER: &str = r"AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup";
 /// The longest value name Windows allows, plus the terminating NUL.
 const MAX_VALUE_NAME: usize = 16_384;
+/// PI_NOUI: load the profile without showing a dialog.
+const PI_NOUI: u32 = 0x0000_0001;
 
 /// Why the autostart entries could not all be removed.
 #[derive(Debug, thiserror::Error)]
@@ -32,6 +41,12 @@ pub enum AutostartError {
     /// A registry call failed.
     #[error("{context} failed with Windows error {code}")]
     Registry { context: &'static str, code: u32 },
+    /// A logon or profile call failed.
+    #[error("{context} failed: {message}")]
+    Logon {
+        context: &'static str,
+        message: String,
+    },
     /// A file or folder could not be read or removed.
     #[error("cannot change {path}: {message}")]
     Io { path: String, message: String },
@@ -39,6 +54,103 @@ pub enum AutostartError {
     /// another folder or a subfolder.
     #[error("the Startup folder is not safe to clean: {0}")]
     Unsafe(String),
+}
+
+/// The account's profile folder, for example `C:\Users\pks-sandbox`. The folder name can
+/// differ from the account name, so it is asked for, never built from the name.
+///
+/// # Errors
+/// Fails when the account cannot log on or its profile folder cannot be read.
+pub fn profile_dir(account: &str, password: &str) -> Result<PathBuf, AutostartError> {
+    let token = Logon::new(account, password)?;
+    token.profile_dir()
+}
+
+/// Removes the account's autostart entries as the service does at session end: it logs the
+/// account on, loads its profile (so its registry hive is available even when no program is
+/// running), clears the Run and RunOnce values and the Startup folder, and unloads the
+/// profile. Returns how many entries were removed.
+///
+/// # Errors
+/// Fails when the logon, the profile load, or the removal fails.
+pub fn clear_for_account(
+    account: &str,
+    password: &str,
+    account_sid: &str,
+) -> Result<usize, AutostartError> {
+    let token = Logon::new(account, password)?;
+    let folder = token.profile_dir()?;
+    let mut user = wide(account);
+    let mut info = PROFILEINFOW {
+        dwSize: u32::try_from(size_of::<PROFILEINFOW>()).unwrap_or(0),
+        dwFlags: PI_NOUI,
+        lpUserName: PWSTR(user.as_mut_ptr()),
+        ..Default::default()
+    };
+    // SAFETY: `info` and the name it points to live for the call. The profile is unloaded below.
+    unsafe { LoadUserProfileW(token.0, &mut info) }.map_err(|e| api("LoadUserProfileW", &e))?;
+    let result = clear_autostart(account_sid, &folder);
+    // SAFETY: the profile was loaded above with this token, and is unloaded once.
+    let _ = unsafe { UnloadUserProfile(token.0, info.hProfile) };
+    result
+}
+
+/// An interactive logon token, closed when dropped.
+struct Logon(HANDLE);
+
+impl Logon {
+    fn new(account: &str, password: &str) -> Result<Self, AutostartError> {
+        let user = wide(account);
+        let domain = wide(".");
+        let mut secret = wide(password);
+        let mut token = HANDLE::default();
+        // SAFETY: the buffers live for the call. The token is closed in `drop`.
+        let result = unsafe {
+            LogonUserW(
+                PCWSTR(user.as_ptr()),
+                PCWSTR(domain.as_ptr()),
+                PCWSTR(secret.as_ptr()),
+                LOGON32_LOGON_INTERACTIVE,
+                LOGON32_PROVIDER_DEFAULT,
+                &mut token,
+            )
+        };
+        secret.fill(0);
+        result.map_err(|e| api("LogonUserW", &e))?;
+        Ok(Self(token))
+    }
+
+    fn profile_dir(&self) -> Result<PathBuf, AutostartError> {
+        let mut buffer = vec![0u16; 520];
+        let mut size = u32::try_from(buffer.len()).unwrap_or(0);
+        // SAFETY: `buffer` holds `size` UTF-16 units, and the call reports the length used.
+        unsafe { GetUserProfileDirectoryW(self.0, Some(PWSTR(buffer.as_mut_ptr())), &mut size) }
+            .map_err(|e| api("GetUserProfileDirectoryW", &e))?;
+        let end = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
+        let path = PathBuf::from(String::from_utf16_lossy(&buffer[..end]));
+        if path.is_absolute() {
+            Ok(path)
+        } else {
+            Err(AutostartError::Unsafe(format!(
+                "the profile folder {} is not an absolute path",
+                path.display()
+            )))
+        }
+    }
+}
+
+impl Drop for Logon {
+    fn drop(&mut self) {
+        // SAFETY: the token came from LogonUserW and is closed once.
+        let _ = unsafe { CloseHandle(self.0) };
+    }
+}
+
+fn api(context: &'static str, error: &::windows::core::Error) -> AutostartError {
+    AutostartError::Logon {
+        context,
+        message: error.to_string(),
+    }
 }
 
 /// Removes every Run and RunOnce value of the account and every file in its Startup
