@@ -223,6 +223,7 @@ mod tests {
     use super::*;
     use crate::upstream::UpstreamError;
     use std::io::{BufRead, BufReader};
+    use std::os::unix::net::UnixStream;
     use std::sync::Mutex;
 
     /// OSV that has no malware to report.

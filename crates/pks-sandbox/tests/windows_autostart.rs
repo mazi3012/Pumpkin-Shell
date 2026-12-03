@@ -106,6 +106,9 @@ fn the_cleanup_removes_the_run_value_and_the_startup_file_after_the_profile_is_u
     };
     let sid = account::account_sid_text(SANDBOX_ACCOUNT)
         .unwrap_or_else(|e| panic!("read the SID of {SANDBOX_ACCOUNT}: {e}"));
+    // The profile folder is created the first time the account logs on. A fresh CI runner
+    // has never logged on as the account, so load and unload the profile once to create it.
+    drop(LoadedProfile::load(&password));
     let folder = profile_dir(SANDBOX_ACCOUNT, &password)
         .unwrap_or_else(|e| panic!("find the profile folder: {e}"));
     assert!(
