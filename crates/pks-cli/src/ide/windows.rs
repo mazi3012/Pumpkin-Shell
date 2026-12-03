@@ -41,6 +41,14 @@ const KIRO_PROGRAM: &str = "Kiro.exe";
 const NO_PROXY_VALUE: &str = "localhost,127.0.0.1,::1";
 /// Socket timeout for pip and uv, in seconds. Same value as the Linux sandbox.
 const MIRROR_TIMEOUT_SECS: &str = "120";
+/// Kiro's settings for the sandboxed copy. Updates are off, so the sandbox runs the installed
+/// copy and does not download a new one (PRD section 9). The window title shows that the
+/// window is sandboxed.
+const KIRO_SETTINGS: &str = "{
+  \"update.mode\": \"none\",
+  \"window.title\": \"[Pumpkin-Shell sandbox] ${rootName} - ${appName}\"
+}
+";
 
 /// Runs Kiro on `repo` as the sandbox account. Returns Kiro's exit code, or 2 when the
 /// session could not start (Kiro is not started in that case).
@@ -104,6 +112,10 @@ pub fn run(ide: Ide, repo: &Path, publish: &[u16], _prompt: bool) -> ExitCode {
         }
     };
 
+    let user_data = match prepare_user_data(&data) {
+        Ok(path) => path,
+        Err(message) => return setup(message),
+    };
     let session = match Session::start(&data, &effective, &repo) {
         Ok(session) => session,
         Err(message) => return setup(message),
@@ -142,10 +154,10 @@ pub fn run(ide: Ide, repo: &Path, publish: &[u16], _prompt: bool) -> ExitCode {
             },
         ],
     );
-    let mut service = ServiceSession::new(repo.clone(), sandbox_sid);
+    let mut service = ServiceSession::new(vec![repo.clone(), user_data.clone()], sandbox_sid);
     let started = service
         .begin()
-        .and_then(|()| start_kiro(&program, &repo, &password));
+        .and_then(|()| start_kiro(&program, &repo, &user_data, &password));
     let exit = match started {
         Ok(running) => {
             let code = wait_for_exit(&running);
@@ -196,8 +208,25 @@ fn kiro_program() -> Result<PathBuf, String> {
     }
 }
 
+/// Makes Kiro's settings folder under `data` and writes the settings into it. Kiro's
+/// sign-in and history live in this folder, so they are kept across sessions.
+fn prepare_user_data(data: &Path) -> Result<PathBuf, String> {
+    let folder = data.join("kiro-user-data");
+    let user = folder.join("User");
+    std::fs::create_dir_all(&user).map_err(|e| format!("cannot create {}: {e}", user.display()))?;
+    let settings = user.join("settings.json");
+    std::fs::write(&settings, KIRO_SETTINGS)
+        .map_err(|e| format!("cannot write {}: {e}", settings.display()))?;
+    Ok(folder)
+}
+
 /// Starts Kiro as the sandbox account, with the proxy and the mirror in its environment.
-fn start_kiro(program: &Path, repo: &Path, password: &Secret) -> Result<launch::Sandboxed, String> {
+fn start_kiro(
+    program: &Path,
+    repo: &Path,
+    user_data: &Path,
+    password: &Secret,
+) -> Result<launch::Sandboxed, String> {
     let proxy = format!("http://127.0.0.1:{PROXY_PORT}");
     let mirror = format!("http://127.0.0.1:{MIRROR_PORT}");
     let npm = format!("{mirror}/npm/");
@@ -238,6 +267,7 @@ fn start_kiro(program: &Path, repo: &Path, password: &Secret) -> Result<launch::
     // Chromium on Windows takes its proxy from the system settings, not from the variables.
     let args = vec![
         format!("--proxy-server={proxy}"),
+        format!("--user-data-dir={}", user_data.display()),
         repo.display().to_string(),
     ];
     let directory = program.parent().unwrap_or(program);
@@ -255,7 +285,8 @@ fn start_kiro(program: &Path, repo: &Path, password: &Secret) -> Result<launch::
 /// The exit code of a session the user stopped (close, Ctrl+C): 128 + SIGINT, as shells report it.
 const STOPPED_EXIT_CODE: u32 = 130;
 
-/// Waits until Kiro exits, or until the user asks to stop. Returns Kiro's exit code, or None`n/// when the user stopped the session. A wait that fails counts as exit 1.
+/// Waits until Kiro exits, or until the user asks to stop. Returns Kiro's exit code, or `None`
+/// when the user stopped the session. A wait that fails counts as exit 1.
 fn wait_for_exit(running: &launch::Sandboxed) -> Option<u32> {
     loop {
         if console::stop_requested() {
@@ -272,39 +303,43 @@ fn wait_for_exit(running: &launch::Sandboxed) -> Option<u32> {
     }
 }
 
-/// What the session holds with the service: the network filters, the access to the repo,
-/// and the desktop. [`ServiceSession::end`] undoes each one that was done.
+/// What the session holds with the service: the network filters, the access to the folders
+/// Kiro uses (the repo and its settings), and the desktop. [`ServiceSession::end`] undoes each
+/// one that was done.
 struct ServiceSession {
-    repo: PathBuf,
+    folders: Vec<PathBuf>,
     sandbox_sid: Vec<u8>,
     filters: bool,
-    granted: bool,
+    /// Folders granted so far, so `end` revokes only those.
+    granted: Vec<PathBuf>,
     desktop: bool,
 }
 
 impl ServiceSession {
-    fn new(repo: PathBuf, sandbox_sid: Vec<u8>) -> Self {
+    fn new(folders: Vec<PathBuf>, sandbox_sid: Vec<u8>) -> Self {
         Self {
-            repo,
+            folders,
             sandbox_sid,
             filters: false,
-            granted: false,
+            granted: Vec::new(),
             desktop: false,
         }
     }
 
-    /// Network filters first, so Kiro never runs without them, then the repo, then the desktop.
+    /// Network filters first, so Kiro never runs without them, then the folders, then the desktop.
     fn begin(&mut self) -> Result<(), String> {
         expect_ok(
             &pipe::send(&format!("SESSION START {}", std::process::id())),
             "start the network filters",
         )?;
         self.filters = true;
-        expect_ok(
-            &pipe::send(&format!("GRANT {}", self.repo.display())),
-            "give the sandbox account access to the repo",
-        )?;
-        self.granted = true;
+        for folder in self.folders.clone() {
+            expect_ok(
+                &pipe::send(&format!("GRANT {}", folder.display())),
+                &format!("give the sandbox account access to {}", folder.display()),
+            )?;
+            self.granted.push(folder);
+        }
         desktop::grant(&self.sandbox_sid)
             .map_err(|error| format!("cannot give the sandbox account the desktop: {error}"))?;
         self.desktop = true;
@@ -319,13 +354,13 @@ impl ServiceSession {
         {
             problems.push(format!("the desktop access was not removed: {error}"));
         }
-        if std::mem::take(&mut self.granted)
-            && let Err(message) = expect_ok(
-                &pipe::send(&format!("REVOKE {}", self.repo.display())),
-                "take the access to the repo back",
-            )
-        {
-            problems.push(message);
+        for folder in std::mem::take(&mut self.granted) {
+            if let Err(message) = expect_ok(
+                &pipe::send(&format!("REVOKE {}", folder.display())),
+                &format!("take the access to {} back", folder.display()),
+            ) {
+                problems.push(message);
+            }
         }
         if std::mem::take(&mut self.filters)
             && let Err(message) =
