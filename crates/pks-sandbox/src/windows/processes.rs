@@ -51,11 +51,21 @@ pub enum ProcessError {
 /// Fails when the process list cannot be read, a process of the account cannot be
 /// ended, or processes of the account are still running after the last pass.
 pub fn kill_account_processes(account_sid: &[u8]) -> Result<usize, ProcessError> {
-    let mut total = 0;
+    kill_account_processes_report(account_sid).map(|ended| ended.len())
+}
+
+/// Like `kill_account_processes`, and returns a label for each process ended, such as
+/// `process curl.exe (pid 4312)`. The label holds the image name only, never the command line.
+///
+/// # Errors
+/// The same as `kill_account_processes`.
+pub fn kill_account_processes_report(account_sid: &[u8]) -> Result<Vec<String>, ProcessError> {
+    let mut total = Vec::new();
     let mut last = 0;
     for _ in 0..MAX_PASSES {
-        last = kill_pass(account_sid)?;
-        total += last;
+        let ended = kill_pass(account_sid)?;
+        last = ended.len();
+        total.extend(ended);
         if last == 0 {
             return Ok(total);
         }
@@ -63,8 +73,8 @@ pub fn kill_account_processes(account_sid: &[u8]) -> Result<usize, ProcessError>
     Err(ProcessError::Survivors(last))
 }
 
-/// One pass over the process list. Returns how many processes it ended.
-fn kill_pass(account_sid: &[u8]) -> Result<usize, ProcessError> {
+/// One pass over the process list. Returns a label for each process it ended.
+fn kill_pass(account_sid: &[u8]) -> Result<Vec<String>, ProcessError> {
     // SAFETY: a snapshot of all processes. The handle is closed below.
     let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }.map_err(|e| {
         ProcessError::Api {
@@ -72,19 +82,26 @@ fn kill_pass(account_sid: &[u8]) -> Result<usize, ProcessError> {
             message: e.to_string(),
         }
     })?;
-    let pids = list_pids(snapshot);
+    let processes = list_pids(snapshot);
     // SAFETY: the snapshot came from CreateToolhelp32Snapshot and is closed once.
     let _ = unsafe { CloseHandle(snapshot) };
-    let mut ended = 0;
-    for pid in pids? {
+    let mut ended = Vec::new();
+    for (pid, name) in processes? {
         if end_if_owned(pid, account_sid)? {
-            ended += 1;
+            ended.push(format!("process {name} (pid {pid})"));
         }
     }
     Ok(ended)
 }
 
-fn list_pids(snapshot: HANDLE) -> Result<Vec<u32>, ProcessError> {
+/// The file name of a process from its snapshot entry, without the path.
+fn image_name(units: &[u16]) -> String {
+    let end = units.iter().position(|&c| c == 0).unwrap_or(units.len());
+    String::from_utf16_lossy(&units[..end])
+}
+
+/// Every process ID in the snapshot, with its image name.
+fn list_pids(snapshot: HANDLE) -> Result<Vec<(u32, String)>, ProcessError> {
     let mut entry = PROCESSENTRY32W {
         dwSize: u32::try_from(size_of::<PROCESSENTRY32W>()).unwrap_or(u32::MAX),
         ..Default::default()
@@ -98,7 +115,7 @@ fn list_pids(snapshot: HANDLE) -> Result<Vec<u32>, ProcessError> {
         });
     }
     loop {
-        pids.push(entry.th32ProcessID);
+        pids.push((entry.th32ProcessID, image_name(&entry.szExeFile)));
         // SAFETY: as above.
         match unsafe { Process32NextW(snapshot, &mut entry) } {
             Ok(()) => {}

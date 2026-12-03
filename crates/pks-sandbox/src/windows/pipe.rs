@@ -169,7 +169,7 @@ impl Session {
     /// by the job, so every process of the account is ended, then its scheduled tasks, Run
     /// keys and Startup items are removed (PRD FR-DET WIN-PERSIST). Every step runs even
     /// when an earlier one failed, and the failures are reported together. Idempotent.
-    fn end(&mut self) -> Result<(), PipeError> {
+    fn end(&mut self) -> Result<Vec<String>, PipeError> {
         self.engine = None;
         self.host_pid = 0;
         clean_up_account()
@@ -177,25 +177,29 @@ impl Session {
 }
 
 /// Ends the sandbox account's processes and removes its tasks and autostart entries.
-fn clean_up_account() -> Result<(), PipeError> {
+/// Returns a label for each item removed, so the host can record them.
+fn clean_up_account() -> Result<Vec<String>, PipeError> {
     let sid = account::lookup_account_sid(account::SANDBOX_ACCOUNT)?
         .ok_or_else(|| PipeError::BadRequest("the sandbox account does not exist".to_owned()))?;
     let sid_text = account::account_sid_text(account::SANDBOX_ACCOUNT)?;
     let password = account::stored_password(account::SANDBOX_ACCOUNT)?
         .ok_or_else(|| PipeError::BadRequest("no password is stored for the account".to_owned()))?;
+    let mut removed = Vec::new();
     let mut failures = Vec::new();
-    if let Err(error) = processes::kill_account_processes(&sid) {
-        failures.push(format!("processes: {error}"));
+    match processes::kill_account_processes_report(&sid) {
+        Ok(items) => removed.extend(items),
+        Err(error) => failures.push(format!("processes: {error}")),
     }
-    if let Err(error) = tasks::remove_account_tasks(&sid) {
-        failures.push(format!("scheduled tasks: {error}"));
+    match tasks::remove_account_tasks_report(&sid) {
+        Ok(items) => removed.extend(items),
+        Err(error) => failures.push(format!("scheduled tasks: {error}")),
     }
-    if let Err(error) = autostart::clear_for_account(account::SANDBOX_ACCOUNT, &password, &sid_text)
-    {
-        failures.push(format!("autostart entries: {error}"));
+    match autostart::clear_for_account_report(account::SANDBOX_ACCOUNT, &password, &sid_text) {
+        Ok(items) => removed.extend(items),
+        Err(error) => failures.push(format!("autostart entries: {error}")),
     }
     if failures.is_empty() {
-        Ok(())
+        Ok(removed)
     } else {
         Err(PipeError::Api {
             context: "session cleanup",
@@ -316,10 +320,17 @@ pub fn handle(request: Request, log: &GrantLog, owner_sid: &str, session: &mut S
     if matches!(request, Request::Password) {
         return password_reply();
     }
+    if matches!(request, Request::SessionEnd) {
+        return match session.end() {
+            Ok(removed) => session_end_reply(&removed),
+            Err(error) => format!("ERR {}", one_line(&error.to_string())),
+        };
+    }
     let result = match &request {
         Request::Password => Ok(()),
         Request::SessionStart { host_pid } => session.start(*host_pid, log, owner_sid),
-        Request::SessionEnd => session.end(),
+        // Answered above, with the list of what the session end removed.
+        Request::SessionEnd => Ok(()),
         Request::Grant(folder) => log
             .record(folder)
             .map_err(|e| PipeError::Api {
@@ -601,4 +612,104 @@ fn host_is_running(pid: u32) -> bool {
     let _ = unsafe { CloseHandle(handle) };
     // STILL_ACTIVE: the code a process reports while it has not exited.
     known && code == 259
+}
+
+/// Most bytes a reply may take. The client reads one line of at most `LINE_MAX` bytes, so
+/// the list stops early enough to keep the newline and the last entry inside that limit.
+const REPLY_BUDGET: usize = LINE_MAX - 256;
+
+/// The reply to `SESSION END`: `OK`, then a tab and one label for each item removed. A
+/// label's control characters become spaces, so a name cannot split the reply. When the
+/// list is too long for one line, the last entry says how many items were not listed.
+#[must_use]
+pub fn session_end_reply(removed: &[String]) -> String {
+    let mut reply = String::from("OK");
+    let mut shown = 0;
+    for item in removed {
+        let text: String = item
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect();
+        if reply.len() + 1 + text.len() > REPLY_BUDGET {
+            break;
+        }
+        reply.push('\t');
+        reply.push_str(&text);
+        shown += 1;
+    }
+    if shown < removed.len() {
+        reply.push('\t');
+        reply.push_str(&format!("{} more not listed", removed.len() - shown));
+    }
+    reply
+}
+
+/// The labels in a `SESSION END` reply.
+///
+/// # Errors
+/// Returns the reply text when it does not start with `OK` (a refusal from the service).
+pub fn parse_session_end_reply(reply: &str) -> Result<Vec<String>, String> {
+    let mut parts = reply.split('\t');
+    match parts.next() {
+        Some("OK") => Ok(parts.map(str::to_owned).collect()),
+        _ => Err(reply.to_owned()),
+    }
+}
+
+#[cfg(test)]
+mod session_end_reply_tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_session_end_is_a_bare_ok() {
+        assert_eq!(session_end_reply(&[]), "OK");
+        assert_eq!(parse_session_end_reply("OK"), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn each_removed_item_is_listed_and_read_back() {
+        let items = vec![
+            "process curl.exe (pid 4312)".to_owned(),
+            "scheduled task pks-task".to_owned(),
+        ];
+        let reply = session_end_reply(&items);
+        assert!(!reply.contains('\n'));
+        assert_eq!(parse_session_end_reply(&reply), Ok(items));
+    }
+
+    #[test]
+    fn control_characters_in_a_name_cannot_split_the_reply() {
+        let items = vec!["scheduled task a\tb\nc".to_owned()];
+        let reply = session_end_reply(&items);
+        assert_eq!(
+            parse_session_end_reply(&reply),
+            Ok(vec!["scheduled task a b c".to_owned()])
+        );
+    }
+
+    #[test]
+    fn a_long_list_fits_one_line_and_counts_what_it_leaves_out() {
+        let items: Vec<String> = (0..500)
+            .map(|index| format!("startup file {index:0>200}"))
+            .collect();
+        let reply = session_end_reply(&items);
+        assert!(reply.len() < LINE_MAX, "{} bytes", reply.len());
+        let parsed = parse_session_end_reply(&reply).expect("an OK reply");
+        let last = parsed.last().expect("at least one entry");
+        let hidden: usize = last
+            .split(' ')
+            .next()
+            .and_then(|count| count.parse().ok())
+            .expect("the last entry starts with a count");
+        assert!(last.ends_with("more not listed"), "{last}");
+        assert_eq!(parsed.len() - 1 + hidden, items.len());
+    }
+
+    #[test]
+    fn a_refusal_is_not_read_as_an_empty_list() {
+        assert_eq!(
+            parse_session_end_reply("ERR cannot stop"),
+            Err("ERR cannot stop".to_owned())
+        );
+    }
 }

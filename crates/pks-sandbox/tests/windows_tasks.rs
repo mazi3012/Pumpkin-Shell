@@ -17,7 +17,7 @@ use ::windows::Win32::System::TaskScheduler::{
 use ::windows::Win32::System::Variant::VARIANT;
 use ::windows::core::{BSTR, Interface};
 use pks_sandbox::windows::account::{self, SANDBOX_ACCOUNT};
-use pks_sandbox::windows::tasks::{ComGuard, connect_root, remove_account_tasks};
+use pks_sandbox::windows::tasks::{ComGuard, connect_root, remove_account_tasks_report};
 
 const SANDBOX_TASK: &str = "pks-test-sandbox-task";
 const CONTROL_TASK: &str = "pks-test-control-task";
@@ -141,10 +141,15 @@ fn the_cleanup_removes_the_sandbox_task_and_keeps_the_system_task() {
         None,
     );
 
-    let removed = remove_account_tasks(&sid).unwrap_or_else(|e| panic!("remove the tasks: {e}"));
+    let removed =
+        remove_account_tasks_report(&sid).unwrap_or_else(|e| panic!("remove the tasks: {e}"));
     assert!(
-        removed >= 1,
-        "the sandbox account's task must be removed, got {removed}"
+        removed.iter().any(|item| item.contains(SANDBOX_TASK)),
+        "the sandbox account's task must be removed and reported, got {removed:?}"
+    );
+    assert!(
+        !removed.iter().any(|item| item.contains(CONTROL_TASK)),
+        "the SYSTEM task must not be reported as removed, got {removed:?}"
     );
     // SAFETY: reads whether the task still exists. An error means it does not.
     let sandbox_left = unsafe { root.GetTask(&BSTR::from(SANDBOX_TASK)) }.is_ok();
