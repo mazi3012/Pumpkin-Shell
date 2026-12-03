@@ -8,8 +8,8 @@ AI in the IDE can read and change the project, but it cannot reach your SSH
 keys, cloud logins, host files outside the project, or the internet except
 through a checked proxy.
 
-Version 1.0.5 supports **Linux** and **Kiro**. The Windows sandbox is built on
-the branch `phase-16b-windows-kiro` and is not released yet. VS Code, Cursor and
+Version 1.0.5 supports **Linux** and **Kiro**. The Windows sandbox is in the
+source on `main` and is not released yet. VS Code, Cursor and
 Windsurf come after that. The released Windows download has no sandbox: see
 [Install on Windows](#install-on-windows-preview-no-sandbox-yet).
 
@@ -200,9 +200,9 @@ without the sandbox. `pumpkin-shell kiro` on that download stops with a
 commands have not been checked on Windows. If you want the sandbox today, use
 Linux, or build the Windows sandbox from the branch described below.
 
-### Windows sandbox (in review, build from source)
+### Windows sandbox (in the source, not released; build from source)
 
-The branch `phase-16b-windows-kiro` runs Kiro as a separate local account,
+The source on `main` runs Kiro as a separate local account,
 `pks-sandbox`, from a copy under `C:\Program Files\Pumpkin-Shell`. It is not
 released. Kiro must already be installed for your user (in
 `%LOCALAPPDATA%\Programs\Kiro`). Run these in an administrator PowerShell,
