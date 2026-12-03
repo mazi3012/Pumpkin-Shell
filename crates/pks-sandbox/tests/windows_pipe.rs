@@ -247,14 +247,13 @@ fn a_session_installs_its_filters_once_and_ends_them() {
         ),
         "ERR a session is already running"
     );
-    assert_eq!(
-        pipe::handle(Request::SessionEnd, &log, &owner, &mut session),
-        "OK"
-    );
-    assert_eq!(
-        pipe::handle(Request::SessionEnd, &log, &owner, &mut session),
-        "OK"
-    );
+    for _ in 0..2 {
+        let reply = pipe::handle(Request::SessionEnd, &log, &owner, &mut session);
+        assert!(
+            pipe::parse_session_end_reply(&reply).is_ok(),
+            "a session end must succeed, the reply was {reply}"
+        );
+    }
 }
 
 #[test]
@@ -344,10 +343,12 @@ fn a_session_end_ends_a_program_of_the_account_that_is_still_running() {
     let log = GrantLog::new(log_file());
     let owner = account::current_user_sid().expect("read the owner SID");
     let mut session = pipe::Session::new();
-    assert_eq!(
-        pipe::handle(Request::SessionEnd, &log, &owner, &mut session),
-        "OK",
-        "the cleanup must succeed"
+    let reply = pipe::handle(Request::SessionEnd, &log, &owner, &mut session);
+    let removed = pipe::parse_session_end_reply(&reply)
+        .unwrap_or_else(|text| panic!("the cleanup must succeed, the reply was {text}"));
+    assert!(
+        removed.iter().any(|item| item.contains("PING.EXE")),
+        "the reply must name the program that was ended, got {removed:?}"
     );
     assert_eq!(
         running.wait(10_000).unwrap_or_else(|e| panic!("wait: {e}")),
@@ -418,8 +419,9 @@ fn a_session_whose_host_has_gone_is_replaced_by_the_next_one() {
         "OK",
         "a stale session must not block the next one"
     );
-    assert_eq!(
-        pipe::handle(Request::SessionEnd, &log, &owner, &mut session),
-        "OK"
+    let reply = pipe::handle(Request::SessionEnd, &log, &owner, &mut session);
+    assert!(
+        pipe::parse_session_end_reply(&reply).is_ok(),
+        "a session end must succeed, the reply was {reply}"
     );
 }

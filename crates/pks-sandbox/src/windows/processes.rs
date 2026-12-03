@@ -6,6 +6,7 @@
 //! ends each process that runs as the sandbox account. A process that is not the
 //! account's is never touched.
 
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::mem::size_of;
 
@@ -51,11 +52,21 @@ pub enum ProcessError {
 /// Fails when the process list cannot be read, a process of the account cannot be
 /// ended, or processes of the account are still running after the last pass.
 pub fn kill_account_processes(account_sid: &[u8]) -> Result<usize, ProcessError> {
-    let mut total = 0;
+    kill_account_processes_report(account_sid).map(|ended| ended.len())
+}
+
+/// Like `kill_account_processes`, and returns a label for each process ended, such as
+/// `process curl.exe (pid 4312)`. The label holds the image name only, never the command line.
+///
+/// # Errors
+/// The same as `kill_account_processes`.
+pub fn kill_account_processes_report(account_sid: &[u8]) -> Result<Vec<String>, ProcessError> {
+    let mut total = Vec::new();
     let mut last = 0;
     for _ in 0..MAX_PASSES {
-        last = kill_pass(account_sid)?;
-        total += last;
+        let ended = kill_pass(account_sid)?;
+        last = ended.len();
+        total.extend(ended);
         if last == 0 {
             return Ok(total);
         }
@@ -63,8 +74,8 @@ pub fn kill_account_processes(account_sid: &[u8]) -> Result<usize, ProcessError>
     Err(ProcessError::Survivors(last))
 }
 
-/// One pass over the process list. Returns how many processes it ended.
-fn kill_pass(account_sid: &[u8]) -> Result<usize, ProcessError> {
+/// One pass over the process list. Returns a label for each process it ended.
+fn kill_pass(account_sid: &[u8]) -> Result<Vec<String>, ProcessError> {
     // SAFETY: a snapshot of all processes. The handle is closed below.
     let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }.map_err(|e| {
         ProcessError::Api {
@@ -72,19 +83,51 @@ fn kill_pass(account_sid: &[u8]) -> Result<usize, ProcessError> {
             message: e.to_string(),
         }
     })?;
-    let pids = list_pids(snapshot);
+    let processes = list_pids(snapshot);
     // SAFETY: the snapshot came from CreateToolhelp32Snapshot and is closed once.
     let _ = unsafe { CloseHandle(snapshot) };
-    let mut ended = 0;
-    for pid in pids? {
-        if end_if_owned(pid, account_sid)? {
-            ended += 1;
+    let processes = processes?;
+    let names: HashMap<u32, String> = processes
+        .iter()
+        .map(|(pid, _, name)| (*pid, name.clone()))
+        .collect();
+    let mut ended = Vec::new();
+    for (pid, parent, name) in &processes {
+        if end_if_owned(*pid, account_sid)? {
+            let parent_name = names
+                .get(parent)
+                .cloned()
+                .unwrap_or_else(|| "a process that already exited".to_owned());
+            // Ended like any other process, but not reported (see `is_com_helper`).
+            if is_com_helper(name, &parent_name) {
+                continue;
+            }
+            ended.push(format!(
+                "process {name} (pid {pid}, started by {parent_name})"
+            ));
         }
     }
     Ok(ended)
 }
 
-fn list_pids(snapshot: HANDLE) -> Result<Vec<u32>, ProcessError> {
+/// A COM surrogate (`dllhost.exe`) that the RPC service (`svchost.exe`) starts when a program
+/// activates a COM server. Windows starts it outside the session's job, under the caller's
+/// account. It is ended at session end like any other process of the account, but it is not
+/// reported: it is a normal Windows helper, not a way to run a program outside the sandbox.
+/// Known limit: a program that names its own file `dllhost.exe` and gets RPC to start it is
+/// not reported either.
+fn is_com_helper(image: &str, parent: &str) -> bool {
+    image.eq_ignore_ascii_case("dllhost.exe") && parent.eq_ignore_ascii_case("svchost.exe")
+}
+
+/// The file name of a process from its snapshot entry, without the path.
+fn image_name(units: &[u16]) -> String {
+    let end = units.iter().position(|&c| c == 0).unwrap_or(units.len());
+    String::from_utf16_lossy(&units[..end])
+}
+
+/// Every process ID in the snapshot, with its image name.
+fn list_pids(snapshot: HANDLE) -> Result<Vec<(u32, u32, String)>, ProcessError> {
     let mut entry = PROCESSENTRY32W {
         dwSize: u32::try_from(size_of::<PROCESSENTRY32W>()).unwrap_or(u32::MAX),
         ..Default::default()
@@ -98,7 +141,11 @@ fn list_pids(snapshot: HANDLE) -> Result<Vec<u32>, ProcessError> {
         });
     }
     loop {
-        pids.push(entry.th32ProcessID);
+        pids.push((
+            entry.th32ProcessID,
+            entry.th32ParentProcessID,
+            image_name(&entry.szExeFile),
+        ));
         // SAFETY: as above.
         match unsafe { Process32NextW(snapshot, &mut entry) } {
             Ok(()) => {}
@@ -230,4 +277,27 @@ fn user_sid_equals(token: HANDLE, account_sid: &[u8]) -> Result<bool, ProcessErr
         )
     };
     Ok(equal.is_ok())
+}
+
+#[cfg(test)]
+mod com_helper_tests {
+    use super::is_com_helper;
+
+    #[test]
+    fn a_dllhost_started_by_the_rpc_service_is_a_com_helper() {
+        assert!(is_com_helper("dllhost.exe", "svchost.exe"));
+        assert!(is_com_helper("DllHost.exe", "SvcHost.exe"));
+    }
+
+    #[test]
+    fn a_dllhost_started_by_wmi_or_another_program_is_reported() {
+        assert!(!is_com_helper("dllhost.exe", "WmiPrvSE.exe"));
+        assert!(!is_com_helper("dllhost.exe", "cmd.exe"));
+    }
+
+    #[test]
+    fn other_processes_under_svchost_are_reported() {
+        assert!(!is_com_helper("ping.exe", "svchost.exe"));
+        assert!(!is_com_helper("cmd.exe", "svchost.exe"));
+    }
 }

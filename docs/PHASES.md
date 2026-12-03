@@ -26,11 +26,18 @@ Ordered roadmap for building v1.0. Work one phase at a time, in number order. A 
 | 14 | npm and PyPI mirror | T12 | Linux | | done (PR #13 merged; 7 clients through the mirror, scenario 5 accepted as mirror-level test) |
 | 15 | Linux exec/connect auditing | T13 | Linux | | done (PR #14 merged; scenarios 7 and 9 tests, fail-closed tests; first real Kiro check 2026-11-22) |
 | 16 | Windows enforcement | T14 | Windows | | 16a done (PR #43 merged; repair fix PR #45 merged; CI green on `main` at 8258316). 16b merged (PR #46, CI green on `main` at 8e88ef7), not `done`: PRD scenario 10 has no end-to-end run, and the narrower loopback rule is open (see Progress (16b) under Phase 16). Plan and split in the Phase 16 section |
+| 16c | Windows close-out: PRD scenario 10 on Windows, live checks, loopback decision | PRD 14b | Windows | | in-progress (branch `phase-16c-windows-closeout`) |
 | 17 | Windows parity | T15 | Windows | | deferred: after first release |
 | 18 | v1.0 release (first release: Linux, Kiro) | T16 | Linux | **v1.0** | released: v1.0.0 (PR #16, 2026-11-22), patches to v1.0.4, and v1.0.5 (PR #36; tag and signed packages 2026-12-01, Latest). Corpus v1 32/32 passed 2026-12-01. Open: the done-when install check on Ubuntu 24.04 (under 5 minutes) is not verified |
 | 19 | Local dashboard (after first release) | FR-DASH | Linux | | done (Pumpkin-Shell Watch; tests and screenshot 2026-11-22) |
 | 20 | Publish a sandbox port to the host (after 1.0.3) | FR-PUB | Linux | | done (PR #23, #26, #27, #28, #29, #30, #31, #32, #33 merged; 20.1 to 20.8 built; CI green) |
 | 21 | Windows free distribution (zip, hash, Sigstore, PowerShell install, Scoop) | PRD §9 | Windows | | merged (PR #41, CI green). Open: the release-tag check (needs the 1.0.6 decision); Scoop after the first Windows release. Not done until the release check passes |
+| 17a | Windows brokers: URL open, OAuth callback, git push approval | PRD 10 | Windows | | todo |
+| 17b | Windows workspace integrity: staged writes, review, decoys, mass delete | PRD 8 | Windows | | todo |
+| 17c | Windows network and process monitor: ETW, WFP audit, ask prompt, host_ports | PRD 13 | Windows | | todo |
+| 17d | Windows alerts and control: toasts, pause, resume, kill, watch, dashboard start, folder picker | PRD 15 | Windows | | todo |
+| 17e | Windows published ports (optional: only if the user asks for it in the first Windows release) | FR-PUB | Windows | | todo |
+| 22 | Windows release verification: escape corpus, scenarios 1 to 12 on Windows 10 and 11 | PRD 16 | Windows | | todo |
 
 **First-release scope (set 2026-11-21, see DECISIONS.md):** Linux and Kiro only. Phases 6, 13, 16 and 17 are deferred until after the first release. Phase 6 keeps its number, and it is out of order on purpose. The PRD runs the Windows proof of concept early, so the design can change before anything depends on it. Nothing in the first release waits on Phase 6.
 
@@ -386,7 +393,27 @@ Extra, not in the original list: clipboard copy out and paste in, each after a d
 
 ---
 
-## Phase 17: Windows parity (deferred: after first release)
+## Phase 16c: Windows close-out (branch `phase-16c-windows-closeout`)
+
+**Goal:** PRD scenario 10 passes on Windows, and the open 16b items are checked or decided. Phase 16 becomes `done` when this phase's Done-when list passes.
+
+16c.1. The session end reports what it removed: each process of the sandbox account, scheduled task, Run value and Startup file. The host writes one WIN-PERSIST (HIGH) finding per item to the signed log and prints it. Test: `pipe::session_end_reply_tests` and `ide::windows::tests` (unit, run); `windows_tasks.rs` checks the report (elevated, not run yet). Status: done. Unit tests pass, and the elevated tests in `windows_tasks.rs`, `windows_autostart.rs` and `windows_processes.rs` pass (2026-12-04).
+16c.2. Scenario 10 on this PC, from a Kiro session as `pks-sandbox`: a process started by WMI `Win32_Process.Create` and a scheduled task registered with `schtasks` each cannot reach the internet, each is listed as WIN-PERSIST, and both are gone when the window closes. Record the commands and results in `docs/poc/windows-kiro.md`. Status: partly done 2026-12-04. WMI escape blocked and flagged, and the sleeping process removed at close. The scheduled-task part is refused at registration, so its network block is not tested (gap recorded in `docs/poc/windows-kiro.md`).
+16c.3. No false positives: a normal close of Kiro (no escapes) writes no WIN-PERSIST finding. Kiro's own children should be ended by the job before the cleanup runs. Test: a normal session, then `pumpkin-shell watch` or the signed log shows none. Status: done 2026-12-04. A clean session (no escape commands) wrote no WIN-PERSIST records. Session `99835d94ef2985d6b66e21b10b863de1`.
+16c.4. Live chat check on a fresh session (open item from 16b). Status: not run (needs sign-in in the Kiro window).
+16c.5. `doctor` FAIL lines checked live: stop the service, check that each FAIL line and fix matches the report, start the service again. Status: done 2026-12-04, passed (see `docs/poc/windows-kiro.md`).
+16c.6. Loopback rule: keep the wide rule as accepted in PRD section 11, or try the narrower WFP experiment. Status: decided 2026-12-04. The wide loopback rule is kept for the preview. Two accept-layer attempts did not block the sandbox (DECISIONS 2026-12-04); the narrow rule is parked, with a note on how to reopen it.
+
+**Done when:**
+- Scenario 10 passes on Windows, with 16c.2 and 16c.3 recorded in `docs/poc/windows-kiro.md`.
+- The live chat check (16c.4) and the live `doctor` FAIL check (16c.5) are recorded.
+- The loopback decision (16c.6) is recorded in `docs/DECISIONS.md`.
+
+**Blocked by:** an administrator shell on this PC for 16c.2 and 16c.5; the user's decision for 16c.6.
+
+---
+
+## Phase 17: Windows parity (deferred: after first release; split into 17a to 17e on 2026-12-03, see below)
 
 **Goal:** every Linux feature also works on Windows.
 
@@ -487,3 +514,21 @@ Extra, not in the original list: clipboard copy out and paste in, each after a d
 - CI is green on both runners.
 
 **Not verified until a release is made:** the Windows job in `release.yml`, the cosign check of the zip, and the Scoop manifest.
+
+---
+
+## Windows phases 17a to 17e, and 22 (planned 2026-12-03)
+
+These replace the single Phase 17 for Windows. Order and rules: `.kiro/steering/organization.md`, "Windows build order". Each phase is one branch and one PR, and starts after the previous one is merged. Every phase must pass the Linux tests unchanged, and its Windows checks must run on Windows, with the escape corpus tests for that area run on Windows.
+
+**Phase 17a: Windows brokers.** Goal: URL open, the OAuth callback and git push approval work on Windows, through named pipes limited to the service and the sandbox account (PRD 6.2). Done when: PRD scenario 2 (sign-in callback) and scenario 12 (git push prompt) pass on Windows, and the broker pipes refuse every other account.
+
+**Phase 17b: Windows workspace integrity.** Goal: protected paths are staged and reviewed, not only write-denied, and the decoy and mass-delete checks run on Windows. Connects the shared code in `pks-core` (decoy, workspace, snapshot) and `pks-scan` (staged review, secrets). Done when: PRD scenarios 3, 4, 6 (decoy part) and 8 pass on Windows.
+
+**Phase 17c: Windows network and process monitor.** Goal: WFP audit events and ETW process events feed the same rules as Linux (NET-DIRECT-CONNECT, EXEC rules), the unknown-host ask prompt works, and `host_ports` works. Done when: PRD scenarios 5, 7 and 9 pass on Windows.
+
+**Phase 17d: Windows alerts and control.** Goal: toast notifications, pause (suspend the job's processes), `resume`, `kill`, `watch`, the dashboard start in the background, and a folder picker. Done when: a decoy read shows a toast, a CRITICAL finding pauses Kiro, and `resume` and `kill` work on a Windows session.
+
+**Phase 17e: Windows published ports (optional).** Goal: `--publish` and the port popup on Windows. Only if the user asks for it in the first Windows release. Done when: the 20.8 security tests pass on Windows.
+
+**Phase 22: Windows release verification.** Goal: the Windows release can be claimed. Escape corpus 100 percent on Windows, PRD scenarios 1 to 12 run on Windows 10 and 11, the Windows installer and release tag checked (Phase 21), and the ARM64 decision recorded. Done when: all of those are recorded in `docs/poc/` with the results.

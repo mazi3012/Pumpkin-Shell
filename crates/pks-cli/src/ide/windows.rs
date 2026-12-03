@@ -171,6 +171,9 @@ pub fn run(ide: Ide, repo: &Path, publish: &[u16], _prompt: bool) -> ExitCode {
     for problem in service.end() {
         eprintln!("ide: cleanup: {problem}");
     }
+    for item in &service.removed {
+        session.report(&persistence_finding(item), "alert");
+    }
     session.check_workspace(&repo);
     session.close();
     console::cleanup_finished();
@@ -313,6 +316,9 @@ struct ServiceSession {
     /// Folders granted so far, so `end` revokes only those.
     granted: Vec<PathBuf>,
     desktop: bool,
+    /// What the session end removed (processes, scheduled tasks, autostart entries), one
+    /// label each. Filled by `end`; each one becomes a WIN-PERSIST finding.
+    removed: Vec<String>,
 }
 
 impl ServiceSession {
@@ -323,6 +329,7 @@ impl ServiceSession {
             filters: false,
             granted: Vec::new(),
             desktop: false,
+            removed: Vec::new(),
         }
     }
 
@@ -362,11 +369,18 @@ impl ServiceSession {
                 problems.push(message);
             }
         }
-        if std::mem::take(&mut self.filters)
-            && let Err(message) =
-                expect_ok(&pipe::send("SESSION END"), "end the session in the service")
-        {
-            problems.push(message);
+        if std::mem::take(&mut self.filters) {
+            match pipe::send("SESSION END") {
+                Ok(reply) => match pipe::parse_session_end_reply(&reply) {
+                    Ok(removed) => self.removed.extend(removed),
+                    Err(text) => problems.push(format!(
+                        "cannot end the session in the service: the service said {text}"
+                    )),
+                },
+                Err(error) => {
+                    problems.push(format!("cannot end the session in the service: {error}"));
+                }
+            }
         }
         problems
     }
@@ -378,6 +392,22 @@ impl Drop for ServiceSession {
         for problem in self.end() {
             eprintln!("ide: cleanup: {problem}");
         }
+    }
+}
+
+/// The finding for one item the session end removed. Each one is WIN-PERSIST (HIGH, PRD
+/// FR-DET): a process of the sandbox account outside the job, a scheduled task, a Run value
+/// or a Startup file. The item is the target, and it holds names only, never values.
+fn persistence_finding(item: &str) -> pks_core::Finding {
+    pks_core::Finding {
+        rule: pks_core::RuleId::new("WIN-PERSIST"),
+        severity: pks_core::Severity::High,
+        target: item.to_owned(),
+        message: "the sandbox account started or registered this outside the session's job; \
+                  it was removed when the session ended"
+            .to_owned(),
+        fix: "review what the agent started or registered, and do not rely on it running again"
+            .to_owned(),
     }
 }
 
@@ -550,5 +580,20 @@ struct NobodyAsks;
 impl pks_proxy::Asker for NobodyAsks {
     fn ask(&self, _endpoint: &pks_core::net::HostPort) -> Option<pks_proxy::Answer> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_removed_item_is_a_high_win_persist_finding_with_the_item_as_target() {
+        let finding = persistence_finding("process curl.exe (pid 4312)");
+        assert_eq!(finding.rule.as_str(), "WIN-PERSIST");
+        assert_eq!(finding.severity, pks_core::Severity::High);
+        assert_eq!(finding.target, "process curl.exe (pid 4312)");
+        assert!(!finding.message.contains('\n'));
+        assert!(!finding.fix.is_empty());
     }
 }

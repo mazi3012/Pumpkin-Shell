@@ -45,6 +45,15 @@ pub enum TaskError {
 /// removed, or a task's principal cannot be resolved. Tasks removed before the failure
 /// stay removed.
 pub fn remove_account_tasks(account_sid: &[u8]) -> Result<usize, TaskError> {
+    remove_account_tasks_report(account_sid).map(|removed| removed.len())
+}
+
+/// Like `remove_account_tasks`, and returns a label for each task removed, such as
+/// `scheduled task pks-task`.
+///
+/// # Errors
+/// The same as `remove_account_tasks`.
+pub fn remove_account_tasks_report(account_sid: &[u8]) -> Result<Vec<String>, TaskError> {
     let _com = ComGuard::new()?;
     let root = connect_root()?;
     walk(&root, account_sid)
@@ -67,13 +76,13 @@ pub fn connect_root() -> Result<ITaskFolder, TaskError> {
 }
 
 /// Removes the tasks of `folder` and of its subfolders that belong to the account.
-fn walk(folder: &ITaskFolder, account_sid: &[u8]) -> Result<usize, TaskError> {
+fn walk(folder: &ITaskFolder, account_sid: &[u8]) -> Result<Vec<String>, TaskError> {
     let names = owned_task_names(folder, account_sid)?;
-    let mut removed = 0;
+    let mut removed = Vec::new();
     for name in &names {
         // SAFETY: `name` is a task name read from this folder; flags 0 is the default.
         unsafe { folder.DeleteTask(name, 0) }.map_err(|e| com("ITaskFolder::DeleteTask", &e))?;
-        removed += 1;
+        removed.push(format!("scheduled task {}", String::from_utf16_lossy(name)));
     }
     // SAFETY: flags 0 asks for the direct subfolders.
     let subfolders =
@@ -85,7 +94,7 @@ fn walk(folder: &ITaskFolder, account_sid: &[u8]) -> Result<usize, TaskError> {
         // SAFETY: `index` is within the count, and collection indexes start at 1.
         let sub = unsafe { subfolders.get_Item(&VARIANT::from(index)) }
             .map_err(|e| com("ITaskFolderCollection::get_Item", &e))?;
-        removed += walk(&sub, account_sid)?;
+        removed.extend(walk(&sub, account_sid)?);
     }
     Ok(removed)
 }

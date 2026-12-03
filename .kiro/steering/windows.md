@@ -55,8 +55,8 @@ Deny-write ACE for `pks-sandbox` on:
 
 ### WMI/COM/Task Scheduler Escapes
 
-- Flagged when detected
-- Removed at session end
+- Flagged at session end: each item the cleanup removes becomes a WIN-PERSIST finding (HIGH) in the signed log, with its name. Live flagging while the session runs is Phase 17c.
+- Removed at session end (processes, scheduled tasks, Run values, Startup files)
 
 ## Auditing
 

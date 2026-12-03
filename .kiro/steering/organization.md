@@ -66,6 +66,20 @@ inclusion: always
 7. Review feedback goes into new commits on the same branch. Never force-push a branch that is under review unless the user asks.
 8. After the user merges: update `main`, set the phase to `done` in `PHASES.md` (in the next phase's branch), save an LTM checkpoint, then start the next phase.
 
+## Windows build order (user rule, 2026-12-03)
+
+Linux 1.0.5 is the released baseline and the reference. Windows work follows these rules, in this order of priority:
+
+1. **Enforce before features.** A protection the docs claim must be enforced on Windows before anything new is added. First phase: 16c (PRD scenario 10 and the loopback decision).
+2. **Wire shared code before new Windows code.** The decoy generator, secret scanner, snapshot and mass-delete check, signed log and policy are platform-neutral. Connect them on Windows first.
+3. **Unblock daily use before polish.** Brokers (17a) come before toasts, the folder picker and other convenience items (17d).
+4. **Escape corpus on Windows at every phase.** A Windows protection is not done until its corpus test passes on Windows. Linux results do not count for Windows.
+5. **Distribution last.** The installer, version bump and release tag (21) and the verification phase (22) come after the features they package.
+6. **One phase, one branch, one PR**, as above. The next phase starts only after the user merges the current PR.
+7. **Linux stays unchanged.** A Windows phase that touches shared code keeps every Linux test passing. Any Linux behavior change needs its own phase and the user's approval.
+
+The Windows phase plan is in `docs/PHASES.md` (16c, 17a to 17e, 21, 22). Run order: 16c, 17a, 17b, 17c, 17d, 17e (only if the user asks for port sharing on Windows), 21, 22.
+
 ## Communication style (user rule)
 - Keep chat replies short. Explain in more detail only when the user asks.
 - Summarize like a human: plain sentences, the result first, no filler.
