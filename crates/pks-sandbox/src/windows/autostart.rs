@@ -115,6 +115,36 @@ pub fn clear_for_account_report(
     password: &str,
     account_sid: &str,
 ) -> Result<Vec<String>, AutostartError> {
+    run_for_account(account, password, account_sid, Mode::Clear)
+}
+
+/// Lists the labels of the account's autostart entries without removing them. The session
+/// start takes this as a baseline, so entries the account already had (Windows adds some to
+/// every profile) are not reported as left behind by the session.
+///
+/// # Errors
+/// Fails when the logon or the profile load fails.
+pub fn list_for_account(
+    account: &str,
+    password: &str,
+    account_sid: &str,
+) -> Result<Vec<String>, AutostartError> {
+    run_for_account(account, password, account_sid, Mode::List)
+}
+
+/// Whether the entries are only listed, or also removed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    List,
+    Clear,
+}
+
+fn run_for_account(
+    account: &str,
+    password: &str,
+    account_sid: &str,
+    mode: Mode,
+) -> Result<Vec<String>, AutostartError> {
     let token = Logon::new(account, password)?;
     let folder = token.profile_dir()?;
     let mut user = wide(account);
@@ -126,7 +156,7 @@ pub fn clear_for_account_report(
     };
     // SAFETY: `info` and the name it points to live for the call. The profile is unloaded below.
     unsafe { LoadUserProfileW(token.0, &mut info) }.map_err(|e| api("LoadUserProfileW", &e))?;
-    let result = clear_autostart(account_sid, &folder);
+    let result = autostart_entries(account_sid, &folder, mode);
     // SAFETY: the profile was loaded above with this token, and is unloaded once.
     let _ = unsafe { UnloadUserProfile(token.0, info.hProfile) };
     result
@@ -197,21 +227,25 @@ fn api(context: &'static str, error: &::windows::core::Error) -> AutostartError 
 /// # Errors
 /// Fails when an entry cannot be removed, or when the Startup folder holds a link or a
 /// subfolder. Entries removed before the failure stay removed.
-pub fn clear_autostart(
+fn autostart_entries(
     account_sid: &str,
     profile_dir: &Path,
+    mode: Mode,
 ) -> Result<Vec<String>, AutostartError> {
-    let mut removed = Vec::new();
+    let mut found = Vec::new();
     for key in RUN_KEYS {
-        removed.extend(clear_run_key(account_sid, key)?);
+        found.extend(clear_run_key(account_sid, key, mode)?);
     }
-    removed.extend(clear_startup_folder(&profile_dir.join(STARTUP_FOLDER))?);
-    Ok(removed)
+    found.extend(clear_startup_folder(
+        &profile_dir.join(STARTUP_FOLDER),
+        mode,
+    )?);
+    Ok(found)
 }
 
 /// Removes the values of one Run key of the account. A missing key or hive counts as
 /// nothing to remove: the hive is loaded only while the account is logged on.
-fn clear_run_key(account_sid: &str, key: &str) -> Result<Vec<String>, AutostartError> {
+fn clear_run_key(account_sid: &str, key: &str, mode: Mode) -> Result<Vec<String>, AutostartError> {
     let path = wide(&format!(r"{account_sid}\{key}"));
     let mut handle = HKEY::default();
     // SAFETY: `path` lives for the call, and `handle` receives the key on success.
@@ -228,7 +262,7 @@ fn clear_run_key(account_sid: &str, key: &str) -> Result<Vec<String>, AutostartE
         return Ok(Vec::new());
     }
     check(status, "RegOpenKeyExW")?;
-    let result = clear_values(handle).map(|names| {
+    let result = clear_values(handle, mode).map(|names| {
         names
             .into_iter()
             .map(|name| format!("{key} value {name}"))
@@ -241,7 +275,7 @@ fn clear_run_key(account_sid: &str, key: &str) -> Result<Vec<String>, AutostartE
 
 /// Deletes every value of an open key. The names are read first, so that deleting one
 /// does not shift the index of the next.
-fn clear_values(handle: HKEY) -> Result<Vec<String>, AutostartError> {
+fn clear_values(handle: HKEY, mode: Mode) -> Result<Vec<String>, AutostartError> {
     let mut names = Vec::new();
     let mut buffer = vec![0u16; MAX_VALUE_NAME];
     for index in 0u32.. {
@@ -271,22 +305,24 @@ fn clear_values(handle: HKEY) -> Result<Vec<String>, AutostartError> {
                 .collect::<Vec<u16>>(),
         );
     }
-    let mut removed = Vec::new();
+    let mut labels = Vec::new();
     for name in &names {
-        // SAFETY: `name` is NUL-terminated and lives for the call.
-        let status = unsafe { RegDeleteValueW(handle, PCWSTR(name.as_ptr())) };
-        check(status, "RegDeleteValueW")?;
+        if mode == Mode::Clear {
+            // SAFETY: `name` is NUL-terminated and lives for the call.
+            let status = unsafe { RegDeleteValueW(handle, PCWSTR(name.as_ptr())) };
+            check(status, "RegDeleteValueW")?;
+        }
         // The last unit is the NUL that was added above.
-        removed.push(String::from_utf16_lossy(
+        labels.push(String::from_utf16_lossy(
             &name[..name.len().saturating_sub(1)],
         ));
     }
-    Ok(removed)
+    Ok(labels)
 }
 
 /// Deletes the files in the Startup folder. A missing folder has nothing to remove. A
 /// link or a subfolder stops the cleanup, because the cleanup must not follow it.
-fn clear_startup_folder(folder: &Path) -> Result<Vec<String>, AutostartError> {
+fn clear_startup_folder(folder: &Path, mode: Mode) -> Result<Vec<String>, AutostartError> {
     let metadata = match fs::symlink_metadata(folder) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -310,7 +346,9 @@ fn clear_startup_folder(folder: &Path) -> Result<Vec<String>, AutostartError> {
                 path.display()
             )));
         }
-        fs::remove_file(&path).map_err(|e| io_error(&path, &e))?;
+        if mode == Mode::Clear {
+            fs::remove_file(&path).map_err(|e| io_error(&path, &e))?;
+        }
         removed.push(format!(
             "startup file {}",
             entry.file_name().to_string_lossy()

@@ -126,6 +126,9 @@ pub struct Session {
     engine: Option<Engine>,
     /// The host that started the session. Zero when no session is running.
     host_pid: u32,
+    /// The account's autostart entries before the session started. The session end still
+    /// removes them all, but reports only the entries the session added.
+    baseline: Vec<String>,
 }
 
 impl Session {
@@ -150,6 +153,7 @@ impl Session {
             repair(log, owner_sid)?;
             clean_up_account()?;
         }
+        self.baseline = sandbox_autostart_names();
         let sid = account::account_sid_text(account::SANDBOX_ACCOUNT)?;
         let engine = Engine::open().map_err(|e| PipeError::Api {
             context: "open the WFP engine",
@@ -172,8 +176,31 @@ impl Session {
     fn end(&mut self) -> Result<Vec<String>, PipeError> {
         self.engine = None;
         self.host_pid = 0;
-        clean_up_account()
+        let baseline = std::mem::take(&mut self.baseline);
+        clean_up_account().map(|removed| items_not_in_baseline(removed, &baseline))
     }
+}
+
+/// The account's autostart entries before a session starts. Empty when they cannot be read.
+/// That only means the session reports more entries, never fewer.
+fn sandbox_autostart_names() -> Vec<String> {
+    let Ok(Some(password)) = account::stored_password(account::SANDBOX_ACCOUNT) else {
+        return Vec::new();
+    };
+    let Ok(sid_text) = account::account_sid_text(account::SANDBOX_ACCOUNT) else {
+        return Vec::new();
+    };
+    autostart::list_for_account(account::SANDBOX_ACCOUNT, &password, &sid_text).unwrap_or_default()
+}
+
+/// The removed items that the session did not add, which are the items absent from the
+/// baseline. Every item is still removed. This only decides what is reported.
+#[must_use]
+pub fn items_not_in_baseline(removed: Vec<String>, baseline: &[String]) -> Vec<String> {
+    removed
+        .into_iter()
+        .filter(|item| !baseline.contains(item))
+        .collect()
 }
 
 /// Ends the sandbox account's processes and removes its tasks and autostart entries.
@@ -703,6 +730,21 @@ mod session_end_reply_tests {
             .expect("the last entry starts with a count");
         assert!(last.ends_with("more not listed"), "{last}");
         assert_eq!(parsed.len() - 1 + hidden, items.len());
+    }
+
+    #[test]
+    fn an_entry_the_account_already_had_is_not_reported() {
+        let removed = vec![
+            "Software\\Microsoft\\Windows\\CurrentVersion\\Run value OneDriveSetup".to_owned(),
+            "process curl.exe (pid 4312)".to_owned(),
+        ];
+        let baseline = vec![
+            "Software\\Microsoft\\Windows\\CurrentVersion\\Run value OneDriveSetup".to_owned(),
+        ];
+        assert_eq!(
+            items_not_in_baseline(removed, &baseline),
+            vec!["process curl.exe (pid 4312)".to_owned()]
+        );
     }
 
     #[test]
