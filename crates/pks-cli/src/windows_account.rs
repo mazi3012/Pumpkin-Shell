@@ -6,14 +6,20 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::Subcommand;
-use pks_sandbox::windows::account::{self, AccountError, SANDBOX_ACCOUNT};
+use pks_sandbox::windows::account::{self, SANDBOX_ACCOUNT};
 use pks_sandbox::windows::service::{self, SERVICE_NAME, ServiceError, ServiceState};
 
 #[derive(Subcommand)]
 pub enum WindowsCommand {
-    /// Create the sandbox account, add it to Users, and store its password.
-    Install,
-    /// Remove the sandbox account and its stored password. Only accounts this command created are removed.
+    /// Set up the whole Windows sandbox: the sandbox account, the service, and the Kiro copy.
+    /// Run it from an administrator shell. An existing account or service is kept; the Kiro
+    /// copy is replaced on every run, so a Kiro update is picked up.
+    Install {
+        /// The Kiro install folder to copy. Default: %LOCALAPPDATA%\Programs\Kiro.
+        #[arg(long = "kiro-source")]
+        kiro_source: Option<PathBuf>,
+    },
+    /// Remove the service and its Kiro copy, then the sandbox account. Run it from an administrator shell.
     Uninstall,
     /// The Pumpkin-Shell service (LocalSystem).
     Service {
@@ -63,8 +69,8 @@ pub enum ServiceCommand {
 
 pub fn run(command: WindowsCommand) -> ExitCode {
     match command {
-        WindowsCommand::Install => report(account::create(SANDBOX_ACCOUNT), "created"),
-        WindowsCommand::Uninstall => report(account::remove(SANDBOX_ACCOUNT), "removed"),
+        WindowsCommand::Install { kiro_source } => install_all(kiro_source),
+        WindowsCommand::Uninstall => uninstall_all(),
         WindowsCommand::Service { command } => run_service(command),
         WindowsCommand::Ide {
             command: IdeCommand::Install { source },
@@ -220,13 +226,89 @@ fn describe(state: ServiceState) -> &'static str {
     }
 }
 
-fn report(result: Result<(), AccountError>, done: &str) -> ExitCode {
-    match result {
-        Ok(()) => {
-            println!("Sandbox account {SANDBOX_ACCOUNT} {done}.");
-            ExitCode::SUCCESS
+/// Sets up the account, the service and the Kiro copy, in that order. An existing account or
+/// service is kept, and the Kiro copy is replaced. The first failure stops the run and names
+/// the step that failed.
+fn install_all(kiro_source: Option<PathBuf>) -> ExitCode {
+    let steps: [(&str, Result<String, String>); 3] = [
+        ("sandbox account", install_account()),
+        ("service", install_service_if_missing()),
+        (
+            "Kiro copy",
+            install_ide(kiro_source)
+                .map(|(count, dest)| format!("Kiro copied ({count} files) to {}", dest.display())),
+        ),
+    ];
+    for (step, result) in steps {
+        match result {
+            Ok(message) => println!("[done] {step}: {message}"),
+            Err(message) => {
+                eprintln!("[failed] {step}: {message}");
+                eprintln!("Fix that step, then run `pumpkin-shell windows install` again.");
+                return ExitCode::from(2);
+            }
         }
-        Err(error) => fail(&error),
+    }
+    println!("Windows sandbox is ready. Run `pumpkin-shell kiro <folder>` from a normal shell.");
+    ExitCode::SUCCESS
+}
+
+/// Removes the service and its Kiro copy, then the account. Every step is tried, and the
+/// failures are listed together.
+fn uninstall_all() -> ExitCode {
+    let mut problems = Vec::new();
+    match service::state(SERVICE_NAME) {
+        Ok(ServiceState::Absent) => println!("[skipped] service: not installed"),
+        Ok(_) => match uninstall_service() {
+            Ok(()) => println!("[done] service: removed, with its Kiro copy"),
+            Err(error) => problems.push(format!("service: {error}")),
+        },
+        Err(error) => problems.push(format!("service: could not read its state: {error}")),
+    }
+    match account::lookup_account_sid(SANDBOX_ACCOUNT) {
+        Ok(None) => println!("[skipped] sandbox account: not installed"),
+        Ok(Some(_)) => match account::remove(SANDBOX_ACCOUNT) {
+            Ok(()) => println!("[done] sandbox account: removed"),
+            Err(error) => problems.push(format!("sandbox account: {error}")),
+        },
+        Err(error) => problems.push(format!("sandbox account: {error}")),
+    }
+    if problems.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        for problem in &problems {
+            eprintln!("[failed] {problem}");
+        }
+        ExitCode::from(2)
+    }
+}
+
+/// Creates the sandbox account, or accepts one that Pumpkin-Shell created before (it has a
+/// stored password). An account with another origin is never touched.
+fn install_account() -> Result<String, String> {
+    let exists = account::lookup_account_sid(SANDBOX_ACCOUNT)
+        .map_err(|error| error.to_string())?
+        .is_some();
+    if !exists {
+        account::create(SANDBOX_ACCOUNT).map_err(|error| error.to_string())?;
+        return Ok(format!("{SANDBOX_ACCOUNT} created"));
+    }
+    match account::stored_password(SANDBOX_ACCOUNT) {
+        Ok(Some(_)) => Ok(format!("{SANDBOX_ACCOUNT} already installed")),
+        Ok(None) => Err(format!(
+            "{SANDBOX_ACCOUNT} exists but was not created by Pumpkin-Shell; nothing was changed"
+        )),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+fn install_service_if_missing() -> Result<String, String> {
+    match service::state(SERVICE_NAME).map_err(|error| error.to_string())? {
+        ServiceState::Absent => {
+            install_service().map_err(|error| error.to_string())?;
+            Ok(format!("{SERVICE_NAME} installed (manual start)"))
+        }
+        _ => Ok(format!("{SERVICE_NAME} already installed")),
     }
 }
 
