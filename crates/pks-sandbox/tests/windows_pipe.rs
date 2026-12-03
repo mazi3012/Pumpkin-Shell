@@ -207,8 +207,8 @@ fn unique_seq() -> u32 {
 #[test]
 fn the_session_requests_are_parsed() {
     assert!(matches!(
-        pipe::parse_request("SESSION START"),
-        Ok(Request::SessionStart)
+        pipe::parse_request("SESSION START 4242"),
+        Ok(Request::SessionStart { host_pid: 4242 })
     ));
     assert!(matches!(
         pipe::parse_request("SESSION END"),
@@ -218,6 +218,7 @@ fn the_session_requests_are_parsed() {
 
 #[test]
 fn a_session_installs_its_filters_once_and_ends_them() {
+    let _pipe = lock_pipe();
     let _sandbox = common::SandboxAccount::ensure();
     let elevated = account::is_elevated().unwrap_or_else(|e| panic!("read the token: {e}"));
     assert!(
@@ -226,13 +227,24 @@ fn a_session_installs_its_filters_once_and_ends_them() {
     );
     let log = GrantLog::new(log_file());
     let owner = account::current_user_sid().expect("read the owner SID");
+    let me = std::process::id();
     let mut session = pipe::Session::new();
     assert_eq!(
-        pipe::handle(Request::SessionStart, &log, &owner, &mut session),
+        pipe::handle(
+            Request::SessionStart { host_pid: me },
+            &log,
+            &owner,
+            &mut session
+        ),
         "OK"
     );
     assert_eq!(
-        pipe::handle(Request::SessionStart, &log, &owner, &mut session),
+        pipe::handle(
+            Request::SessionStart { host_pid: me },
+            &log,
+            &owner,
+            &mut session
+        ),
         "ERR a session is already running"
     );
     assert_eq!(
@@ -303,6 +315,7 @@ fn the_password_travels_through_the_pipe_and_never_prints() {
 
 #[test]
 fn a_session_end_ends_a_program_of_the_account_that_is_still_running() {
+    let _pipe = lock_pipe();
     use pks_sandbox::windows::launch::{self, Launch};
     let _sandbox = common::SandboxAccount::ensure();
     require_administrator();
@@ -367,4 +380,46 @@ fn requests_sent_one_after_another_all_get_an_answer() {
     }
     assert_eq!(replies, vec![true, true, true]);
     assert_eq!(join(server), vec![true, true, true]);
+}
+
+#[test]
+fn a_session_whose_host_has_gone_is_replaced_by_the_next_one() {
+    let _pipe = lock_pipe();
+    let _sandbox = common::SandboxAccount::ensure();
+    require_administrator();
+    let log = GrantLog::new(log_file());
+    let owner = account::current_user_sid().expect("read the owner SID");
+    // A host that started and exited: its process id is no longer running.
+    let mut gone = std::process::Command::new("cmd.exe")
+        .args(["/c", "exit"])
+        .spawn()
+        .expect("start a short process");
+    let gone_pid = gone.id();
+    let _ = gone.wait();
+    let mut session = pipe::Session::new();
+    assert_eq!(
+        pipe::handle(
+            Request::SessionStart { host_pid: gone_pid },
+            &log,
+            &owner,
+            &mut session
+        ),
+        "OK"
+    );
+    // The host is gone, so the next start replaces the stale session instead of refusing.
+    let me = std::process::id();
+    assert_eq!(
+        pipe::handle(
+            Request::SessionStart { host_pid: me },
+            &log,
+            &owner,
+            &mut session
+        ),
+        "OK",
+        "a stale session must not block the next one"
+    );
+    assert_eq!(
+        pipe::handle(Request::SessionEnd, &log, &owner, &mut session),
+        "OK"
+    );
 }

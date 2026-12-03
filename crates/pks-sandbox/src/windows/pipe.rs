@@ -24,6 +24,9 @@ use ::windows::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE,
     PIPE_WAIT,
 };
+use ::windows::Win32::System::Threading::{
+    GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+};
 use ::windows::core::PCWSTR;
 
 use super::account::{self, AccountError};
@@ -60,7 +63,10 @@ pub enum Request {
     Revoke(PathBuf),
     /// Install the network filters for the sandbox account. The session stays open until
     /// `SessionEnd` or until the service stops.
-    SessionStart,
+    SessionStart {
+        /// The process id of the host that asks. A session whose host is gone is stale.
+        host_pid: u32,
+    },
     /// Remove the network filters of the session.
     SessionEnd,
     /// Give the sandbox account's password to the caller. The pipe is open only to SYSTEM,
@@ -118,6 +124,8 @@ pub fn fetch_password() -> Result<Secret, PipeError> {
 #[derive(Default)]
 pub struct Session {
     engine: Option<Engine>,
+    /// The host that started the session. Zero when no session is running.
+    host_pid: u32,
 }
 
 impl Session {
@@ -127,12 +135,20 @@ impl Session {
         Self::default()
     }
 
-    /// Installs the network filters for the sandbox account.
-    fn start(&mut self) -> Result<(), PipeError> {
+    /// Installs the network filters for the sandbox account, for the host host_pid. A session
+    /// that is still open but whose host has gone (closed or killed without ending the session)
+    /// is stale: it is cleaned up first, so the next session can start.
+    fn start(&mut self, host_pid: u32, log: &GrantLog, owner_sid: &str) -> Result<(), PipeError> {
         if self.engine.is_some() {
-            return Err(PipeError::BadRequest(
-                "a session is already running".to_owned(),
-            ));
+            if host_is_running(self.host_pid) {
+                return Err(PipeError::BadRequest(
+                    "a session is already running".to_owned(),
+                ));
+            }
+            self.engine = None;
+            self.host_pid = 0;
+            repair(log, owner_sid)?;
+            clean_up_account()?;
         }
         let sid = account::account_sid_text(account::SANDBOX_ACCOUNT)?;
         let engine = Engine::open().map_err(|e| PipeError::Api {
@@ -144,6 +160,7 @@ impl Session {
             message: e.to_string(),
         })?;
         self.engine = Some(engine);
+        self.host_pid = host_pid;
         Ok(())
     }
 
@@ -154,6 +171,7 @@ impl Session {
     /// when an earlier one failed, and the failures are reported together. Idempotent.
     fn end(&mut self) -> Result<(), PipeError> {
         self.engine = None;
+        self.host_pid = 0;
         clean_up_account()
     }
 }
@@ -217,8 +235,13 @@ pub fn parse_request(line: &str) -> Result<Request, PipeError> {
             "the request has a control character".to_owned(),
         ));
     }
+    if let Some(rest) = line.strip_prefix("SESSION START ") {
+        let host_pid = rest.parse::<u32>().map_err(|_| {
+            PipeError::BadRequest("SESSION START needs the host's process id".to_owned())
+        })?;
+        return Ok(Request::SessionStart { host_pid });
+    }
     match line {
-        "SESSION START" => return Ok(Request::SessionStart),
         "SESSION END" => return Ok(Request::SessionEnd),
         "PASSWORD" => return Ok(Request::Password),
         _ => {}
@@ -295,7 +318,7 @@ pub fn handle(request: Request, log: &GrantLog, owner_sid: &str, session: &mut S
     }
     let result = match &request {
         Request::Password => Ok(()),
-        Request::SessionStart => session.start(),
+        Request::SessionStart { host_pid } => session.start(*host_pid, log, owner_sid),
         Request::SessionEnd => session.end(),
         Request::Grant(folder) => log
             .record(folder)
@@ -560,4 +583,22 @@ fn write_all(handle: HANDLE, bytes: &[u8]) -> Result<(), PipeError> {
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Whether a process is still running. An id of zero, or one that cannot be opened, is not.
+fn host_is_running(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    // SAFETY: the handle is opened to read the exit code, and closed below.
+    let Ok(handle) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }) else {
+        return false;
+    };
+    let mut code = 0u32;
+    // SAFETY: code receives the exit code of the open process.
+    let known = unsafe { GetExitCodeProcess(handle, &mut code) }.is_ok();
+    // SAFETY: the handle came from OpenProcess and is closed once.
+    let _ = unsafe { CloseHandle(handle) };
+    // STILL_ACTIVE: the code a process reports while it has not exited.
+    known && code == 259
 }

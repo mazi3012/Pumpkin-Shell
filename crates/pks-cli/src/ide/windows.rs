@@ -29,7 +29,7 @@ use pks_core::paths::{self, process_env};
 use pks_sandbox::windows::launch::{self, Launch};
 use pks_sandbox::windows::network::{MIRROR_PORT, PROXY_PORT};
 use pks_sandbox::windows::pipe::{self, Secret};
-use pks_sandbox::windows::{account, desktop};
+use pks_sandbox::windows::{account, console, desktop};
 
 use super::{EXIT_SETUP, Ide, emit, mirror_recorder, now_ms, unix_seconds, verdict_of};
 use crate::banner;
@@ -114,6 +114,9 @@ pub fn run(ide: Ide, repo: &Path, publish: &[u16], _prompt: bool) -> ExitCode {
         account::SANDBOX_ACCOUNT,
         session.id
     );
+    if let Err(message) = console::install() {
+        eprintln!("ide: {message}; closing this window will not clean up the session");
+    }
     banner::show(
         env!("CARGO_PKG_VERSION"),
         &[
@@ -148,7 +151,7 @@ pub fn run(ide: Ide, repo: &Path, publish: &[u16], _prompt: bool) -> ExitCode {
             let code = wait_for_exit(&running);
             // Dropping the handle closes the job, which ends Kiro and anything it started in it.
             drop(running);
-            Ok(code)
+            Ok(code.unwrap_or(STOPPED_EXIT_CODE))
         }
         Err(message) => Err(message),
     };
@@ -158,6 +161,8 @@ pub fn run(ide: Ide, repo: &Path, publish: &[u16], _prompt: bool) -> ExitCode {
     }
     session.check_workspace(&repo);
     session.close();
+    console::cleanup_finished();
+    console::uninstall();
     match exit {
         Ok(code) => ExitCode::from(u8::try_from(code.min(255)).unwrap_or(1)),
         Err(message) => setup(message),
@@ -247,15 +252,21 @@ fn start_kiro(program: &Path, repo: &Path, password: &Secret) -> Result<launch::
     .map_err(|error| format!("cannot start Kiro as {}: {error}", account::SANDBOX_ACCOUNT))
 }
 
-/// Waits until Kiro exits and returns its exit code. A wait that fails counts as exit 1.
-fn wait_for_exit(running: &launch::Sandboxed) -> u32 {
+/// The exit code of a session the user stopped (close, Ctrl+C): 128 + SIGINT, as shells report it.
+const STOPPED_EXIT_CODE: u32 = 130;
+
+/// Waits until Kiro exits, or until the user asks to stop. Returns Kiro's exit code, or None`n/// when the user stopped the session. A wait that fails counts as exit 1.
+fn wait_for_exit(running: &launch::Sandboxed) -> Option<u32> {
     loop {
-        match running.wait(u32::MAX) {
-            Ok(Some(code)) => return code,
+        if console::stop_requested() {
+            return None;
+        }
+        match running.wait(250) {
+            Ok(Some(code)) => return Some(code),
             Ok(None) => {}
             Err(error) => {
                 eprintln!("ide: cannot wait for Kiro: {error}");
-                return 1;
+                return Some(1);
             }
         }
     }
@@ -284,7 +295,10 @@ impl ServiceSession {
 
     /// Network filters first, so Kiro never runs without them, then the repo, then the desktop.
     fn begin(&mut self) -> Result<(), String> {
-        expect_ok(&pipe::send("SESSION START"), "start the network filters")?;
+        expect_ok(
+            &pipe::send(&format!("SESSION START {}", std::process::id())),
+            "start the network filters",
+        )?;
         self.filters = true;
         expect_ok(
             &pipe::send(&format!("GRANT {}", self.repo.display())),
