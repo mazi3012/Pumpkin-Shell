@@ -116,7 +116,7 @@ The shared Rust core holds the proxy, mirror, detection engine, log, policy, bro
 - **Sandbox user:** installer creates local non-admin user `pks-sandbox` and a signed `Pumpkin-Shell Service` (LocalSystem). The service stores the account's password and gives it only to the installing account, over a pipe the sandbox account cannot open; the host starts the IDE as the sandbox account in a kill-on-close Job Object, and adds the account to the user's window station and desktop for the session (the shared-desktop risk below). The user's own profile is closed to other users by default, hiding `.ssh`, `.aws`, Credential Manager, DPAPI data and the OpenSSH agent pipe.
 - **Repo access:** at session start the service grants `pks-sandbox` modify rights on the repo, revokes them at session end, resets file ownership to the user, and sets `safe.directory` in the sandbox user's gitconfig (otherwise Git for Windows reports "dubious ownership").
 - **Protected paths:** `.git/hooks`, `.kiro/hooks`, `.kiro/settings` and similar get a deny-write ACE for `pks-sandbox`, which it cannot remove. Changes go through `allow-write` or review.
-- **Network:** WFP filters keyed to the `pks-sandbox` SID allow outbound only to the loopback proxy port; everything else (including DNS) is blocked and raises NET-DIRECT-CONNECT.
+- **Network:** WFP filters keyed to the `pks-sandbox` SID allow outbound TCP to any IPv4 loopback address (127.0.0.1, any port), a documented exception to §6.1's "loopback only" rule (see §11); everything else (other hosts, IPv6, and DNS) is blocked and raises NET-DIRECT-CONNECT. The Linux sandbox has its own loopback, so host loopback services are reachable only on Windows.
 - **Process lifetime:** Job Object with kill-on-close for the normal tree. At session end the service also kills every `pks-sandbox` process and removes scheduled tasks, Run keys and startup items it created (catches WMI/COM/Task Scheduler escapes).
 - **Auditing:** ETW `Microsoft-Windows-Kernel-Process` (process creation with command lines) and WFP audit events.
 - **Brokers:** the sandbox user's `http(s)` and `kiro://` handlers forward to the host over a named pipe restricted to the service and sandbox user. OAuth callbacks reach the IDE over loopback (inbound only).
@@ -266,6 +266,7 @@ The shared Rust core holds the proxy, mirror, detection engine, log, policy, bro
 - Kernel, bwrap or Windows privilege-escalation bugs.
 - Code the agent writes that the user later runs outside Pumpkin-Shell.
 - Windows shared desktop: clipboard, screen, keyboard hooks. Same on Linux X11 without a nested X server.
+- Windows loopback exception: the sandbox account may connect to any IPv4 loopback port, so it can reach services on this machine that listen on 127.0.0.1 (for example a local database without a password). The Kiro agent needs this because it uses local ports chosen at run time. Accepted on 2026-12-03 for the Windows preview; a narrower rule (sandbox-owned listeners only) is still to be evaluated.
 - Same-user signatures prove tampering by the sandbox only, not by the user or by host malware.
 - Exec argument alerts can be evaded; the real control is that credentials are absent.
 

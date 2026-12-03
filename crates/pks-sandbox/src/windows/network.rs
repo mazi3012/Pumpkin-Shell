@@ -3,10 +3,11 @@
 //! The Windows Filtering Platform (WFP) decides each outbound connection by the
 //! account that makes it. For the `pks-sandbox` account this module installs:
 //!
-//! - a permit for TCP to 127.0.0.1 on the proxy port and the mirror port, and
+//! - a permit for TCP to any IPv4 loopback address (127.0.0.1, any port), and
 //! - a block for every other outbound connection, over IPv4 and IPv6, DNS included.
 //!
-//! The permit has a higher weight than the block, so it wins for those two ports.
+//! The permit has a higher weight than the block, so it wins for loopback. Other
+//! machines and IPv6 stay blocked. The proxy and the mirror listen on loopback.
 //! The filters belong to a dynamic WFP session. They are removed when the engine
 //! closes, and also when the process holding the engine dies, so a crashed service
 //! cannot leave the account blocked or unblocked for good.
@@ -16,14 +17,14 @@ use std::ptr;
 use ::windows::Win32::Foundation::{HANDLE, HLOCAL, LocalFree};
 use ::windows::Win32::NetworkManagement::WindowsFilteringPlatform::{
     FWP_ACTION_BLOCK, FWP_ACTION_PERMIT, FWP_ACTION_TYPE, FWP_BYTE_BLOB, FWP_CONDITION_VALUE0,
-    FWP_CONDITION_VALUE0_0, FWP_MATCH_EQUAL, FWP_SECURITY_DESCRIPTOR_TYPE, FWP_UINT8, FWP_UINT16,
+    FWP_CONDITION_VALUE0_0, FWP_MATCH_EQUAL, FWP_SECURITY_DESCRIPTOR_TYPE, FWP_UINT8,
     FWP_V4_ADDR_AND_MASK, FWP_V4_ADDR_MASK, FWP_VALUE0, FWP_VALUE0_0, FWPM_ACTION0, FWPM_ACTION0_0,
     FWPM_CONDITION_ALE_USER_ID, FWPM_CONDITION_IP_PROTOCOL, FWPM_CONDITION_IP_REMOTE_ADDRESS,
-    FWPM_CONDITION_IP_REMOTE_PORT, FWPM_DISPLAY_DATA0, FWPM_FILTER_CONDITION0, FWPM_FILTER0,
-    FWPM_LAYER_ALE_AUTH_CONNECT_V4, FWPM_LAYER_ALE_AUTH_CONNECT_V6,
-    FWPM_LAYER_ALE_RESOURCE_ASSIGNMENT_V4, FWPM_LAYER_ALE_RESOURCE_ASSIGNMENT_V6, FWPM_PROVIDER0,
-    FWPM_SESSION_FLAG_DYNAMIC, FWPM_SESSION0, FWPM_SUBLAYER0, FwpmEngineClose0, FwpmEngineOpen0,
-    FwpmFilterAdd0, FwpmProviderAdd0, FwpmSubLayerAdd0,
+    FWPM_DISPLAY_DATA0, FWPM_FILTER_CONDITION0, FWPM_FILTER0, FWPM_LAYER_ALE_AUTH_CONNECT_V4,
+    FWPM_LAYER_ALE_AUTH_CONNECT_V6, FWPM_LAYER_ALE_RESOURCE_ASSIGNMENT_V4,
+    FWPM_LAYER_ALE_RESOURCE_ASSIGNMENT_V6, FWPM_PROVIDER0, FWPM_SESSION_FLAG_DYNAMIC,
+    FWPM_SESSION0, FWPM_SUBLAYER0, FwpmEngineClose0, FwpmEngineOpen0, FwpmFilterAdd0,
+    FwpmProviderAdd0, FwpmSubLayerAdd0,
 };
 use ::windows::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
 use ::windows::Win32::Security::{GetSecurityDescriptorLength, PSECURITY_DESCRIPTOR};
@@ -149,35 +150,29 @@ pub fn install(engine: &Engine, sandbox_sid: &str) -> Result<(), NetworkError> {
         mask: u32::MAX,
     };
     let mut filters = Vec::new();
-    for port in [PROXY_PORT, MIRROR_PORT] {
-        filters.push(FilterSpec {
-            layer: FWPM_LAYER_ALE_AUTH_CONNECT_V4,
-            action: FWP_ACTION_PERMIT,
-            weight: WEIGHT_PERMIT,
-            conditions: vec![
-                user_condition(&descriptor),
-                FWPM_FILTER_CONDITION0 {
-                    fieldKey: FWPM_CONDITION_IP_REMOTE_ADDRESS,
-                    matchType: FWP_MATCH_EQUAL,
-                    conditionValue: FWP_CONDITION_VALUE0 {
-                        r#type: FWP_V4_ADDR_MASK,
-                        Anonymous: FWP_CONDITION_VALUE0_0 {
-                            v4AddrMask: ptr::from_mut(&mut loopback),
-                        },
+    // TCP to any IPv4 loopback port is permitted (a documented exception to PRD FR-NET,
+    // needed because the Kiro agent connects to local ports it picks at run time). The
+    // exposure is that the sandbox can reach services on this machine that listen on
+    // 127.0.0.1; see PRD section 11 and DECISIONS.
+    filters.push(FilterSpec {
+        layer: FWPM_LAYER_ALE_AUTH_CONNECT_V4,
+        action: FWP_ACTION_PERMIT,
+        weight: WEIGHT_PERMIT,
+        conditions: vec![
+            user_condition(&descriptor),
+            FWPM_FILTER_CONDITION0 {
+                fieldKey: FWPM_CONDITION_IP_REMOTE_ADDRESS,
+                matchType: FWP_MATCH_EQUAL,
+                conditionValue: FWP_CONDITION_VALUE0 {
+                    r#type: FWP_V4_ADDR_MASK,
+                    Anonymous: FWP_CONDITION_VALUE0_0 {
+                        v4AddrMask: ptr::from_mut(&mut loopback),
                     },
                 },
-                FWPM_FILTER_CONDITION0 {
-                    fieldKey: FWPM_CONDITION_IP_REMOTE_PORT,
-                    matchType: FWP_MATCH_EQUAL,
-                    conditionValue: FWP_CONDITION_VALUE0 {
-                        r#type: FWP_UINT16,
-                        Anonymous: FWP_CONDITION_VALUE0_0 { uint16: port },
-                    },
-                },
-                protocol_condition(IPPROTO_TCP),
-            ],
-        });
-    }
+            },
+            protocol_condition(IPPROTO_TCP),
+        ],
+    });
     for layer in [
         FWPM_LAYER_ALE_AUTH_CONNECT_V4,
         FWPM_LAYER_ALE_AUTH_CONNECT_V6,

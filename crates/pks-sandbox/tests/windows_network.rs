@@ -114,7 +114,7 @@ fn udp_send(address: SocketAddr) -> std::io::Result<usize> {
 }
 
 #[test]
-fn the_sandbox_reaches_only_the_proxy_and_mirror_ports_on_loopback() {
+fn the_sandbox_reaches_ipv4_loopback_tcp_but_no_other_destination() {
     let _sandbox = common::SandboxAccount::ensure();
     require_administrator();
     let sid = sid_of_account(SANDBOX_ACCOUNT);
@@ -160,8 +160,8 @@ fn the_sandbox_reaches_only_the_proxy_and_mirror_ports_on_loopback() {
         "the sandbox must reach the mirror port {mirror}"
     );
     assert!(
-        as_sandbox(|| tcp(other).is_err()),
-        "the sandbox must not reach {other}"
+        as_sandbox(|| tcp(other).is_ok()),
+        "the sandbox must reach IPv4 loopback port {other} (documented exception, PRD section 11)"
     );
     assert!(
         as_sandbox(|| tcp(other_v6).is_err()),
