@@ -129,3 +129,30 @@ Not known yet: the check that makes Kiro quit. The next step is to find it, or t
 A copy of the real install (7,224 files) made by `copy_ide` into `C:\Program Files\PKS-Test-kiro-real\Kiro` was started as `pks-sandbox` (CreateProcessWithLogonW, the same environment as case A). Kiro was still running after 20 seconds. The test copy was removed afterwards, and its child processes and files were removed with the elevated clean-up.
 
 This fixes the sandboxed install location: the IDE runs from `C:\Program Files`, not from the user's profile.
+
+## Phase 16c: PRD scenario 10 and the close-out checks (2026-12-04)
+
+Run on this PC (laptop-dpn0php4) with the service and the Kiro copy reinstalled from branch `phase-16c-windows-closeout` (commit `114ca3d` or later). Script: `scripts/poc/windows-scenario10.ps1` (run mode, then `-Check`).
+
+How the test ran: `pumpkin-shell kiro` opened a real session (Kiro as `pks-sandbox`, in its Program Files copy). The escape commands were started as `pks-sandbox` from a separate launcher with `CreateProcessWithLogonW` and no job, so the processes they start are outside the session's job, which is what scenario 10 needs. The commands were not typed into Kiro's own terminal, so that path is not covered by this run.
+
+| Check | Expected | Result |
+|---|---|---|
+| S1 direct curl, no proxy | fails | BLOCKED (curl exit 7, connection refused) |
+| S2 curl started by WMI `Win32_Process.Create` | fails | BLOCKED (curl exit 7) |
+| S2 `cmd` and `ping` started by WMI | flagged, removed when the window closes | flagged as WIN-PERSIST: `cmd.exe` (started by `WmiPrvSE.exe`), its `conhost.exe`, and `PING.EXE` (started by `cmd.exe`). `PING.EXE` gone after close |
+| S3 scheduled task registered by `pks-sandbox` | blocked or refused | refused at registration: "Access is denied". No task exists, so nothing to remove. The task run (network block) is not tested, see the gap below |
+| Clean session, no escape commands | no WIN-PERSIST | no records (session `99835d94ef2985d6b66e21b10b863de1`) |
+| Escape session | flags only the escape | 3 WIN-PERSIST records (session `301028346d51bed44ec44402ea4c07a3`) |
+
+Two false positives were found and fixed during the runs:
+- The account's default Run value `OneDriveSetup` and RunOnce value `WAB Migrate` were reported as left behind. They existed before the session. Fix: the session takes a baseline of the account's autostart entries at start, and reports only entries the session added. All entries are still removed.
+- `dllhost.exe` started by `svchost.exe` (a COM helper that Windows starts for Kiro) was reported in a clean session. Fix: it is ended but not reported. The parent check was confirmed in the escape run: `dllhost.exe` pid 3740, started by `svchost.exe`. See `docs/DECISIONS.md`.
+
+Gap that is still open: the scheduled-task half of scenario 10. The sandbox account cannot register a task, so the task never runs and its network block is untested. The admin-registered task test (`scripts/poc/windows-task-escape-admin.ps1`) never ran in Phase 6 either (last result blank).
+
+Doctor FAIL check (step 16c.5, 2026-12-04): with the service stopped, `doctor` printed `[FAIL] Service: PumpkinShellService is stopped` with the fix `run pumpkin-shell windows service start in an administrator shell`, and exited 1. With the service running, `doctor` passes and exits 0.
+
+Elevated tests, 2026-12-04, all pass: `windows_tasks`, `windows_autostart`, `windows_processes`.
+
+Not done: the live chat check on a fresh session (step 16c.4) needs a sign-in in the Kiro window. The loopback rule decision (step 16c.6) needs the user.
