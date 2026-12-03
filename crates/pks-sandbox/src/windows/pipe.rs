@@ -28,6 +28,7 @@ use ::windows::core::PCWSTR;
 
 use super::account::{self, AccountError};
 use super::grant_log::GrantLog;
+use super::network::{self, Engine};
 use super::owner;
 use super::protected;
 use super::repo::{self, RepoError};
@@ -48,6 +49,52 @@ pub enum Request {
     Grant(PathBuf),
     /// Remove the sandbox account's access to a folder.
     Revoke(PathBuf),
+    /// Install the network filters for the sandbox account. The session stays open until
+    /// `SessionEnd` or until the service stops.
+    SessionStart,
+    /// Remove the network filters of the session.
+    SessionEnd,
+}
+
+/// The network filters of the running session. The WFP engine holds them, and closing
+/// the engine removes them. The service keeps one `Session` for its whole life, so the
+/// filters go when the session ends or when the service stops.
+#[derive(Default)]
+pub struct Session {
+    engine: Option<Engine>,
+}
+
+impl Session {
+    /// A session with no filters installed.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Installs the network filters for the sandbox account.
+    fn start(&mut self) -> Result<(), PipeError> {
+        if self.engine.is_some() {
+            return Err(PipeError::BadRequest(
+                "a session is already running".to_owned(),
+            ));
+        }
+        let sid = account::account_sid_text(account::SANDBOX_ACCOUNT)?;
+        let engine = Engine::open().map_err(|e| PipeError::Api {
+            context: "open the WFP engine",
+            message: e.to_string(),
+        })?;
+        network::install(&engine, &sid).map_err(|e| PipeError::Api {
+            context: "install the network filters",
+            message: e.to_string(),
+        })?;
+        self.engine = Some(engine);
+        Ok(())
+    }
+
+    /// Removes the network filters. Idempotent.
+    fn end(&mut self) {
+        self.engine = None;
+    }
 }
 
 /// Why a pipe operation failed.
@@ -80,6 +127,11 @@ pub fn parse_request(line: &str) -> Result<Request, PipeError> {
         return Err(PipeError::BadRequest(
             "the request has a control character".to_owned(),
         ));
+    }
+    match line {
+        "SESSION START" => return Ok(Request::SessionStart),
+        "SESSION END" => return Ok(Request::SessionEnd),
+        _ => {}
     }
     let (word, rest) = line
         .split_once(' ')
@@ -147,8 +199,13 @@ fn plain(path: &Path) -> PathBuf {
 /// A grant is recorded before it is applied, so a crash in between is repaired at the
 /// next service start. A revoke resets the ownership of files the sandbox created, and
 /// then drops the record.
-pub fn handle(request: Request, log: &GrantLog, owner_sid: &str) -> String {
+pub fn handle(request: Request, log: &GrantLog, owner_sid: &str, session: &mut Session) -> String {
     let result = match &request {
+        Request::SessionStart => session.start(),
+        Request::SessionEnd => {
+            session.end();
+            Ok(())
+        }
         Request::Grant(folder) => log
             .record(folder)
             .map_err(|e| PipeError::Api {
@@ -232,7 +289,11 @@ fn one_line(text: &str) -> String {
 ///
 /// # Errors
 /// Fails when the pipe cannot be created or the client cannot be served.
-pub fn serve_one(owner_sid: &str, log: &GrantLog) -> Result<String, PipeError> {
+pub fn serve_one(
+    owner_sid: &str,
+    log: &GrantLog,
+    session: &mut Session,
+) -> Result<String, PipeError> {
     let pipe = create_pipe(owner_sid)?;
     // SAFETY: `pipe` is a valid server handle. ConnectNamedPipe waits for one client.
     let connected = unsafe { ConnectNamedPipe(pipe.0, None) };
@@ -246,7 +307,7 @@ pub fn serve_one(owner_sid: &str, log: &GrantLog) -> Result<String, PipeError> {
     }
     let line = read_line(pipe.0)?;
     let reply = match parse_request(&line) {
-        Ok(request) => handle(request, log, owner_sid),
+        Ok(request) => handle(request, log, owner_sid, session),
         Err(error) => format!("ERR {}", one_line(&error.to_string())),
     };
     write_all(pipe.0, format!("{reply}\n").as_bytes())?;

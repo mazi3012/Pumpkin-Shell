@@ -410,6 +410,34 @@ fn delete_user(name: &str) -> Result<(), AccountError> {
     }
 }
 
+/// The SID text (for example `S-1-5-21-...`) of a local account.
+///
+/// # Errors
+/// Fails when the account does not exist or the SID cannot be converted.
+pub fn account_sid_text(name: &str) -> Result<String, AccountError> {
+    let sid = lookup_account_sid(name)?.ok_or_else(|| AccountError::Api {
+        context: "LookupAccountNameW",
+        message: format!("account {name} does not exist"),
+    })?;
+    let mut text = PWSTR(ptr::null_mut());
+    // SAFETY: `sid` holds a complete SID from LookupAccountNameW. The text buffer is
+    // freed with LocalFree after it is read.
+    unsafe {
+        ConvertSidToStringSidW(PSID(sid.as_ptr().cast_mut().cast::<c_void>()), &mut text).map_err(
+            |e| AccountError::Api {
+                context: "ConvertSidToStringSidW",
+                message: e.to_string(),
+            },
+        )?;
+        let value = text.to_string().map_err(|e| AccountError::Api {
+            context: "decode the SID text",
+            message: e.to_string(),
+        });
+        let _ = LocalFree(Some(HLOCAL(text.0.cast::<c_void>())));
+        value
+    }
+}
+
 /// The account's SID, or None when the account does not exist.
 pub fn lookup_account_sid(name: &str) -> Result<Option<Vec<u8>>, AccountError> {
     let name_wide = wide_with_nul(name);

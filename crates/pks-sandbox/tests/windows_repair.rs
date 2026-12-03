@@ -170,7 +170,12 @@ fn a_revoke_gives_the_sandbox_files_back_to_the_owner_and_removes_access() {
     let owner = account::current_user_sid().expect("read the owner SID");
 
     assert_eq!(
-        pipe::handle(Request::Grant(root.clone()), &log, &owner),
+        pipe::handle(
+            Request::Grant(root.clone()),
+            &log,
+            &owner,
+            &mut pipe::Session::new()
+        ),
         "OK"
     );
     let made = root.join("made-by-sandbox.txt");
@@ -183,7 +188,12 @@ fn a_revoke_gives_the_sandbox_files_back_to_the_owner_and_removes_access() {
     );
 
     assert_eq!(
-        pipe::handle(Request::Revoke(root.clone()), &log, &owner),
+        pipe::handle(
+            Request::Revoke(root.clone()),
+            &log,
+            &owner,
+            &mut pipe::Session::new()
+        ),
         "OK"
     );
     assert_eq!(
@@ -217,7 +227,12 @@ fn repair_after_a_crash_gives_the_files_back_and_removes_access() {
 
     // The grant is recorded and applied, and then the service stops without a revoke.
     assert_eq!(
-        pipe::handle(Request::Grant(root.clone()), &log, &owner),
+        pipe::handle(
+            Request::Grant(root.clone()),
+            &log,
+            &owner,
+            &mut pipe::Session::new()
+        ),
         "OK"
     );
     let made = root.join("left-behind.txt");

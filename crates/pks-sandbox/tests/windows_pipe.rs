@@ -117,7 +117,9 @@ fn a_grant_and_a_revoke_travel_through_the_pipe_and_change_the_access_list() {
 
     let grant_owner = owner_sid.clone();
     let grant_log = GrantLog::new(log_file());
-    let server = std::thread::spawn(move || pipe::serve_one(&grant_owner, &grant_log));
+    let server = std::thread::spawn(move || {
+        pipe::serve_one(&grant_owner, &grant_log, &mut pipe::Session::new())
+    });
     let granted = send_when_ready(&format!("GRANT {}", folder.display()));
     let served = join(server);
     assert_eq!(granted, "OK", "the grant should be applied");
@@ -136,7 +138,9 @@ fn a_grant_and_a_revoke_travel_through_the_pipe_and_change_the_access_list() {
 
     let revoke_owner = owner_sid;
     let revoke_log = GrantLog::new(log_file());
-    let server = std::thread::spawn(move || pipe::serve_one(&revoke_owner, &revoke_log));
+    let server = std::thread::spawn(move || {
+        pipe::serve_one(&revoke_owner, &revoke_log, &mut pipe::Session::new())
+    });
     let revoked = send_when_ready(&format!("REVOKE {}", folder.display()));
     let served = join(server);
     assert_eq!(revoked, "OK", "the revoke should be applied");
@@ -187,4 +191,45 @@ fn access_list(folder: &Path) -> String {
 fn unique_seq() -> u32 {
     static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+}
+
+#[test]
+fn the_session_requests_are_parsed() {
+    assert!(matches!(
+        pipe::parse_request("SESSION START"),
+        Ok(Request::SessionStart)
+    ));
+    assert!(matches!(
+        pipe::parse_request("SESSION END"),
+        Ok(Request::SessionEnd)
+    ));
+}
+
+#[test]
+fn a_session_installs_its_filters_once_and_ends_them() {
+    let _sandbox = common::SandboxAccount::ensure();
+    let elevated = account::is_elevated().unwrap_or_else(|e| panic!("read the token: {e}"));
+    assert!(
+        elevated,
+        "this test installs WFP filters: run it from an administrator shell"
+    );
+    let log = GrantLog::new(log_file());
+    let owner = account::current_user_sid().expect("read the owner SID");
+    let mut session = pipe::Session::new();
+    assert_eq!(
+        pipe::handle(Request::SessionStart, &log, &owner, &mut session),
+        "OK"
+    );
+    assert_eq!(
+        pipe::handle(Request::SessionStart, &log, &owner, &mut session),
+        "ERR a session is already running"
+    );
+    assert_eq!(
+        pipe::handle(Request::SessionEnd, &log, &owner, &mut session),
+        "OK"
+    );
+    assert_eq!(
+        pipe::handle(Request::SessionEnd, &log, &owner, &mut session),
+        "OK"
+    );
 }

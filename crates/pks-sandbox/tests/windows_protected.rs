@@ -125,7 +125,12 @@ fn the_sandbox_account_writes_the_repo_but_not_the_protected_paths_and_loses_acc
     let log = GrantLog::new(log_path.clone());
     let owner = account::current_user_sid().expect("read the owner SID");
     assert_eq!(
-        pipe::handle(Request::Grant(root.clone()), &log, &owner),
+        pipe::handle(
+            Request::Grant(root.clone()),
+            &log,
+            &owner,
+            &mut pipe::Session::new()
+        ),
         "OK",
         "the grant should be applied"
     );
@@ -154,7 +159,12 @@ fn the_sandbox_account_writes_the_repo_but_not_the_protected_paths_and_loses_acc
     );
 
     assert_eq!(
-        pipe::handle(Request::Revoke(root.clone()), &log, &owner),
+        pipe::handle(
+            Request::Revoke(root.clone()),
+            &log,
+            &owner,
+            &mut pipe::Session::new()
+        ),
         "OK",
         "the revoke should be applied"
     );
