@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::ValueEnum;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 use pks_core::log::Record;
 
 /// The IDEs this build can launch. Only installs under `/usr` are accepted.
@@ -919,7 +919,7 @@ impl Session {
 
 /// The verdict a finding records. Blocked connections are `block`; monitor
 /// mode lets them through and records them as `monitor`.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn verdict_of(rule: &str, message: &str) -> &'static str {
     match rule {
         "NET-UNKNOWN-DOMAIN" if message.contains("monitor mode") => "monitor",
@@ -930,7 +930,7 @@ fn verdict_of(rule: &str, message: &str) -> &'static str {
 
 /// Seconds since the Unix epoch, for the registry checks. Zero when the clock
 /// is before 1970.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn unix_seconds() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -941,7 +941,7 @@ fn unix_seconds() -> i64 {
 
 /// Writes the package mirror's notes to the session log under layer
 /// `registry`. A note reads "RULE detail"; the detail is the target.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn mirror_recorder(
     log: std::sync::Arc<std::sync::Mutex<Option<pks_core::log::Logger>>>,
     policy_hash: String,
@@ -965,7 +965,7 @@ fn mirror_recorder(
     })
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn now_ms() -> u64 {
     use std::time::{SystemTime, UNIX_EPOCH};
     SystemTime::now()
@@ -1178,7 +1178,7 @@ fn pause_session(dir: &Path) {
 
 /// Prints a finding and writes it to the session's signed log. Used by the
 /// session and by the decoy watch thread, so both log the same way.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn emit(
     log: &std::sync::Mutex<Option<pks_core::log::Logger>>,
     policy_hash: &str,
@@ -1348,10 +1348,16 @@ mod tests {
     }
 }
 
-/// The sandbox is Linux-only until Phase 16.
-#[cfg(not(target_os = "linux"))]
+/// The Windows sandbox (Phase 16): a separate local account, run by the Pumpkin-Shell service.
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::run;
+
+/// No sandbox exists on other platforms (macOS is out of scope).
+#[cfg(not(any(target_os = "linux", windows)))]
 pub fn run(_ide: Ide, _repo: &Path, _publish: &[u16], _prompt: bool) -> ExitCode {
-    eprintln!("ide: the sandbox is Linux-only until Phase 16 (Windows).");
+    eprintln!("ide: the sandbox runs on Linux and Windows only.");
     ExitCode::from(EXIT_SETUP)
 }
 
