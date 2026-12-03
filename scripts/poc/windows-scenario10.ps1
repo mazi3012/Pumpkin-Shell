@@ -74,6 +74,17 @@ $wmiResult = if (Test-Path $wmiOut) { (Get-Content $wmiOut -Raw).Trim() } else {
 $lines += "S2 WMI curl: create returned $($create.ReturnValue), child said: $wmiResult"
 $lines += "S2 WMI long-running process: create returned $($sleep.ReturnValue) (removed when the window closes)"
 
+# S4: this account's processes of interest, with the name of each one's parent. This shows
+# which parent started the processes the session end reports, including dllhost.exe.
+$names = @{}
+Get-CimInstance Win32_Process | ForEach-Object { $names[[int]$_.ProcessId] = $_.Name }
+$lines += 'S4 this account''s processes of interest (name, pid, started by):'
+Get-CimInstance Win32_Process | Where-Object {
+    $_.Name -match '^(dllhost|cmd|conhost|PING)' -and (Invoke-CimMethod -InputObject $_ -MethodName GetOwner).User -eq $env:USERNAME
+} | ForEach-Object {
+    $lines += "  $($_.Name) pid $($_.ProcessId), started by $($names[[int]$_.ParentProcessId])"
+}
+
 # S3: scheduled task as this account. It is left registered on purpose.
 Remove-Item $taskOut -ErrorAction SilentlyContinue
 $taskCmd = "/c $probe > `"$taskOut`" 2>&1"
