@@ -402,7 +402,7 @@ Extra, not in the original list: clipboard copy out and paste in, each after a d
 16c.3. No false positives: a normal close of Kiro (no escapes) writes no WIN-PERSIST finding. Kiro's own children should be ended by the job before the cleanup runs. Test: a normal session, then `pumpkin-shell watch` or the signed log shows none. Status: done 2026-12-04. A clean session (no escape commands) wrote no WIN-PERSIST records. Session `99835d94ef2985d6b66e21b10b863de1`.
 16c.4. Live chat check on a fresh session (open item from 16b). Status: not run (needs sign-in in the Kiro window).
 16c.5. `doctor` FAIL lines checked live: stop the service, check that each FAIL line and fix matches the report, start the service again. Status: done 2026-12-04, passed (see `docs/poc/windows-kiro.md`).
-16c.6. Loopback rule: keep the wide rule as accepted in PRD section 11, or try the narrower WFP experiment. Status: open. A narrow accept-layer rule was tried and did not block (DECISIONS 2026-12-04); the wide rule is kept. The narrow rule needs WFP event capture first.
+16c.6. Loopback rule: keep the wide rule as accepted in PRD section 11, or try the narrower WFP experiment. Status: decided 2026-12-04. The wide loopback rule is kept for the preview. Two accept-layer attempts did not block the sandbox (DECISIONS 2026-12-04); the narrow rule is parked, with a note on how to reopen it.
 
 **Done when:**
 - Scenario 10 passes on Windows, with 16c.2 and 16c.3 recorded in `docs/poc/windows-kiro.md`.

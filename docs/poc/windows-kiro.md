@@ -168,3 +168,11 @@ What was tried (patch saved as `docs/poc/windows-loopback-accept-experiment.diff
 Result: the sandbox still reached 127.0.0.1:3131. This happened with the sandbox-owned permit in place, and again with it removed. So the block did not match the connection. The likely causes, not yet confirmed: the remote-user condition is not filled in for loopback connections, or this WFP layer does not evaluate these connections as assumed.
 
 Decision for now: the experiment is reverted. The committed code keeps the wide loopback permit (PRD section 11). The narrow rule is still open. Next step if we keep trying: capture WFP events (`netsh wfp capture`) to see which layers evaluate a sandbox connection to a user listener.
+
+### Second attempt and stop (2026-12-04)
+
+WFP audit events (Filtering Platform Connection, 5156) showed that a sandbox connection to a user listener is judged on the accept layer, and that the sandbox-owned permit (matched on `ALE_USER_ID`) matched the connecting side. The second attempt swapped the conditions: `ALE_USER_ID` for the client, `REMOTE_USER_ID` not equal to the sandbox for the listener. The elevated test still reached 127.0.0.1:3131. Patch saved as `docs/poc/windows-loopback-accept-experiment-2.diff`.
+
+Decision: stop the narrow rule for now and keep the wide loopback permit. The code is reverted.
+
+Open note for later, if the narrow rule is reopened: dump the live filters with `netsh wfp show filters` while the test runs, to see the exact conditions and which filter decides each connection. Then compare with the audit event filter IDs (`Filter Run-Time ID`).
