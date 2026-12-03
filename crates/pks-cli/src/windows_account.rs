@@ -20,6 +20,11 @@ pub enum WindowsCommand {
         #[command(subcommand)]
         command: ServiceCommand,
     },
+    /// The IDE copy that the sandbox account runs.
+    Ide {
+        #[command(subcommand)]
+        command: IdeCommand,
+    },
     /// Internal: the program the Service Control Manager runs.
     #[command(hide = true)]
     ServiceHost {
@@ -29,6 +34,16 @@ pub enum WindowsCommand {
         /// SID text of the account allowed to use the request pipe.
         #[arg(long)]
         owner_sid: String,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum IdeCommand {
+    /// Copy Kiro to Program Files, where the sandbox account runs it. Replaces an older copy.
+    Install {
+        /// The Kiro install folder to copy. Default: %LOCALAPPDATA%\Programs\Kiro.
+        #[arg(long)]
+        source: Option<PathBuf>,
     },
 }
 
@@ -51,6 +66,18 @@ pub fn run(command: WindowsCommand) -> ExitCode {
         WindowsCommand::Install => report(account::create(SANDBOX_ACCOUNT), "created"),
         WindowsCommand::Uninstall => report(account::remove(SANDBOX_ACCOUNT), "removed"),
         WindowsCommand::Service { command } => run_service(command),
+        WindowsCommand::Ide {
+            command: IdeCommand::Install { source },
+        } => match install_ide(source) {
+            Ok((count, dest)) => {
+                println!("Kiro copied ({count} files) to {}.", dest.display());
+                ExitCode::SUCCESS
+            }
+            Err(message) => {
+                eprintln!("pumpkin-shell windows: {message}");
+                ExitCode::from(2)
+            }
+        },
         WindowsCommand::ServiceHost { name, owner_sid } => {
             match service::run_host(&name, &owner_sid) {
                 Ok(()) => ExitCode::SUCCESS,
@@ -131,6 +158,36 @@ fn install_service() -> Result<PathBuf, ServiceError> {
     let owner = account::current_user_sid()?;
     service::install(SERVICE_NAME, &target, &owner)?;
     Ok(folder)
+}
+
+/// Copies the Kiro install folder to `%ProgramFiles%\Pumpkin-Shell\ide\kiro`. Returns the
+/// number of files copied and the destination. Needs an administrator, because Program
+/// Files is writable only by administrators.
+fn install_ide(source: Option<PathBuf>) -> Result<(usize, PathBuf), String> {
+    if !account::is_elevated().map_err(|e| e.to_string())? {
+        return Err("run this from an administrator shell".to_owned());
+    }
+    let source = match source {
+        Some(path) => path,
+        None => PathBuf::from(
+            std::env::var_os("LOCALAPPDATA").ok_or_else(|| "LOCALAPPDATA is not set".to_owned())?,
+        )
+        .join("Programs")
+        .join("Kiro"),
+    };
+    if !source.join("Kiro.exe").is_file() {
+        return Err(format!(
+            "Kiro.exe was not found in {}; install Kiro or pass --source",
+            source.display()
+        ));
+    }
+    let program_files = std::env::var_os("ProgramFiles")
+        .map(PathBuf::from)
+        .ok_or_else(|| "ProgramFiles is not set".to_owned())?;
+    let dest = program_files.join("Pumpkin-Shell").join("ide").join("kiro");
+    let count =
+        pks_sandbox::windows::ide::replace_ide(&source, &dest).map_err(|e| e.to_string())?;
+    Ok((count, dest))
 }
 
 /// Stops the service (if running), removes it, and removes the Program Files copy.

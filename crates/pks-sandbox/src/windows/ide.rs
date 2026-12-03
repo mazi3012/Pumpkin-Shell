@@ -45,6 +45,25 @@ pub fn copy_ide(source: &Path, dest: &Path) -> Result<usize, IdeError> {
     result.map(|()| copied)
 }
 
+/// Replaces an older copy at `dest` with a new copy of `source`. The old copy is removed
+/// first. A link at `dest` is never followed: the link itself is removed. Returns the
+/// number of files copied.
+///
+/// # Errors
+/// Fails when the old copy cannot be removed (for example while Kiro runs from it), or
+/// when the copy fails as `copy_ide` does.
+pub fn replace_ide(source: &Path, dest: &Path) -> Result<usize, IdeError> {
+    match fs::symlink_metadata(dest) {
+        Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {
+            fs::remove_dir_all(dest).map_err(|e| io_error(dest, &e))?;
+        }
+        Ok(_) => fs::remove_file(dest).map_err(|e| io_error(dest, &e))?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(io_error(dest, &error)),
+    }
+    copy_ide(source, dest)
+}
+
 fn copy_tree(source: &Path, dest: &Path, copied: &mut usize) -> Result<(), IdeError> {
     fs::create_dir(dest).map_err(|e| io_error(dest, &e))?;
     let entries = fs::read_dir(source).map_err(|e| io_error(source, &e))?;

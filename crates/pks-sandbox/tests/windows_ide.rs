@@ -19,7 +19,7 @@ use ::windows::Win32::System::Threading::{
 };
 use ::windows::core::{PCWSTR, PWSTR};
 use pks_sandbox::windows::account::{self, SANDBOX_ACCOUNT};
-use pks_sandbox::windows::ide::{IdeError, copy_ide};
+use pks_sandbox::windows::ide::{IdeError, copy_ide, replace_ide};
 use pks_sandbox::windows::processes::kill_account_processes;
 
 const PING: &str = r"C:\Windows\System32\PING.EXE";
@@ -142,4 +142,34 @@ fn the_copy_runs_as_the_sandbox_account_and_never_overwrites() {
     assert!(ended >= 1, "the sandbox copy must be ended, got {ended}");
     // SAFETY: closes the process handle once.
     let _ = unsafe { CloseHandle(process) };
+}
+
+#[test]
+fn replacing_an_older_copy_leaves_only_the_new_files() {
+    let _sandbox = common::SandboxAccount::ensure();
+    require_administrator();
+    let program_files = std::env::var_os("ProgramFiles")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| panic!("the ProgramFiles variable is not set"));
+    let source = Scratch(std::env::temp_dir().join(unique("pks-ide-replace-src")));
+    stand_in_ide(&source.0);
+    let target_root = Scratch(program_files.join(unique("PKS-Test-replace")));
+    let dest = target_root.0.join("kiro");
+
+    copy_ide(&source.0, &dest).unwrap_or_else(|e| panic!("first copy: {e}"));
+    std::fs::write(dest.join("resources").join("app").join("old.txt"), "old")
+        .unwrap_or_else(|e| panic!("write the old file: {e}"));
+    std::fs::write(
+        source.0.join("resources").join("app").join("new.txt"),
+        "new",
+    )
+    .unwrap_or_else(|e| panic!("write the new file: {e}"));
+
+    let copied = replace_ide(&source.0, &dest).unwrap_or_else(|e| panic!("replace: {e}"));
+    assert_eq!(copied, 3, "the source now has three files");
+    assert!(
+        !dest.join("resources").join("app").join("old.txt").exists(),
+        "the replaced copy must not keep files that the new source does not have"
+    );
+    assert!(dest.join("resources").join("app").join("new.txt").is_file());
 }

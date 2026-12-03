@@ -238,3 +238,9 @@ Record every product or architecture decision here with a date. Never delete ent
 - **Why:** the original install under the user's profile exits at once as `pks-sandbox`. Probes in docs/poc/windows-kiro.md ruled out the environment, the user-data folder, the file contents and the permissions. A copy in Program Files stays running (checked with the real install on this PC, 2026-12-02).
 - **Implementation:** `windows/ide.rs` (`copy_ide`) copies a folder that must not exist yet, refuses links, and removes a partial copy on failure. Tested with a stand-in in `tests/windows_ide.rs`.
 - **Not done:** the install step that makes the copy, the refresh after a Kiro update, and the `ide kiro .` launch on Windows (session start and end, repo grant, `safe.directory`).
+
+## 2026-12-02: Phase 16b step 16.7, install step and network choice
+
+- **Install:** `pumpkin-shell windows ide install [--source <Kiro folder>]` (administrator) copies Kiro to `%ProgramFiles%\Pumpkin-Shell\ide\kiro`. The default source is `%LOCALAPPDATA%\Programs\Kiro`. An older copy is replaced. Uninstalling the service removes the whole `Pumpkin-Shell` folder, so the copy goes with it. Verified on this PC: the copy ran 7,224 files.
+- **Network without a proxy:** Windows has no egress proxy yet (ports 3129 and 3130 have no listeners). The sandboxed Kiro therefore gets no network at all, which is the strictest setting. Kiro sign-in waits for the proxy phase.
+- **Tests:** `tests/windows_ide.rs` covers the copy, the refusal to overwrite, the replacement, and the run as `pks-sandbox`. All pass elevated.
