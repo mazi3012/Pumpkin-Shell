@@ -15,8 +15,6 @@ use std::path::Path;
 use std::ptr;
 
 use ::windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
-use ::windows::Win32::Security::{LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT, LogonUserW};
-use ::windows::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
 use ::windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
@@ -118,12 +116,17 @@ pub fn start(launch: &Launch<'_>) -> Result<Sandboxed, LaunchError> {
             ));
         }
     }
+    // The account's profile folder (its name can differ from the account name) decides
+    // where its application data and temp folders are.
+    let profile = super::autostart::profile_dir(launch.account, launch.password).map_err(|e| {
+        LaunchError::Api {
+            context: "find the profile folder",
+            message: e.to_string(),
+        }
+    })?;
+    let block = environment_block(launch, &profile)?;
     let mut password = wide(launch.password);
-    let environment = environment_block(launch, &password);
-    let result = match environment {
-        Ok(block) => create(launch, &password, &block),
-        Err(error) => Err(error),
-    };
+    let result = create(launch, &password, &block);
     password.fill(0);
     result
 }
@@ -214,33 +217,101 @@ fn kill_on_close_job() -> Result<HANDLE, LaunchError> {
     Ok(job)
 }
 
-/// The account's own environment (from its profile) with the caller's variables added.
-fn environment_block(launch: &Launch<'_>, password: &[u16]) -> Result<Vec<u16>, LaunchError> {
-    let user = wide(launch.account);
-    let domain = wide(".");
-    let mut token = HANDLE::default();
-    // SAFETY: the buffers live for the call. The token is closed below.
-    unsafe {
-        LogonUserW(
-            PCWSTR(user.as_ptr()),
-            PCWSTR(domain.as_ptr()),
-            PCWSTR(password.as_ptr()),
-            LOGON32_LOGON_INTERACTIVE,
-            LOGON32_PROVIDER_DEFAULT,
-            &mut token,
-        )
+/// Machine-wide variables copied from this process. Nothing else of this process's
+/// environment reaches the sandbox: a token, a tool path or the user's name in a variable
+/// stays out. Names are case-insensitive on Windows.
+const MACHINE_VARIABLES: [&str; 22] = [
+    "ALLUSERSPROFILE",
+    "COMPUTERNAME",
+    "ComSpec",
+    "CommonProgramFiles",
+    "CommonProgramFiles(x86)",
+    "CommonProgramW6432",
+    "DriverData",
+    "NUMBER_OF_PROCESSORS",
+    "OS",
+    "PATHEXT",
+    "PROCESSOR_ARCHITECTURE",
+    "PROCESSOR_IDENTIFIER",
+    "PROCESSOR_LEVEL",
+    "PROCESSOR_REVISION",
+    "ProgramData",
+    "ProgramFiles",
+    "ProgramFiles(x86)",
+    "ProgramW6432",
+    "PUBLIC",
+    "SystemDrive",
+    "SystemRoot",
+    "windir",
+];
+
+/// The folders whose `PATH` entries the sandbox keeps. Entries under the user's own
+/// profile are not kept: the account cannot use them and they would show the user's name.
+const PATH_ROOTS: [&str; 5] = [
+    "SystemRoot",
+    "ProgramFiles",
+    "ProgramFiles(x86)",
+    "ProgramW6432",
+    "ProgramData",
+];
+
+/// The environment of the sandboxed program, as `NAME=VALUE` pairs: the machine-wide
+/// variables read from `host`, a `PATH` cut down to system folders, the account's own
+/// variables derived from its `profile` folder, and then the caller's variables, which
+/// replace a variable of the same name.
+///
+/// `CreateEnvironmentBlock` is not used: it reads the account's registry hive, which a
+/// caller that is not an administrator is not allowed to do.
+fn environment_pairs(
+    host: &dyn Fn(&str) -> Option<String>,
+    account: &str,
+    profile: &Path,
+    extra: &[(String, String)],
+) -> Result<Vec<(String, String)>, LaunchError> {
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    for name in MACHINE_VARIABLES {
+        if let Some(value) = host(name) {
+            pairs.push((name.to_owned(), value));
+        }
     }
-    .map_err(|e| api("LogonUserW", &e))?;
-    let mut raw: *mut c_void = ptr::null_mut();
-    // SAFETY: `raw` receives a block that is destroyed below.
-    let made = unsafe { CreateEnvironmentBlock(&mut raw, Some(token), false) };
-    // SAFETY: the token came from LogonUserW and is closed once.
-    let _ = unsafe { CloseHandle(token) };
-    made.map_err(|e| api("CreateEnvironmentBlock", &e))?;
-    let mut pairs = read_block(raw);
-    // SAFETY: the block came from CreateEnvironmentBlock and is destroyed once.
-    let _ = unsafe { DestroyEnvironmentBlock(raw) };
-    for (name, value) in launch.env {
+    let roots: Vec<String> = PATH_ROOTS
+        .iter()
+        .filter_map(|name| host(name))
+        .map(|root| root.trim_end_matches('\\').to_ascii_lowercase())
+        .filter(|root| !root.is_empty())
+        .collect();
+    if let Some(path) = host("PATH") {
+        let kept: Vec<&str> = path
+            .split(';')
+            .filter(|entry| {
+                let entry = entry.trim_end_matches('\\').to_ascii_lowercase();
+                roots
+                    .iter()
+                    .any(|root| entry == *root || entry.starts_with(&format!("{root}\\")))
+            })
+            .collect();
+        pairs.push(("PATH".to_owned(), kept.join(";")));
+    }
+    let profile = profile.display().to_string();
+    let profile = profile.trim_end_matches('\\').to_owned();
+    let split = profile.find(':').map_or(0, |i| i + 1);
+    let (drive, home) = profile.split_at(split);
+    let local = format!(r"{profile}\AppData\Local");
+    let own = [
+        ("USERNAME", account.to_owned()),
+        ("USERDOMAIN", host("COMPUTERNAME").unwrap_or_default()),
+        ("USERPROFILE", profile.clone()),
+        ("HOMEDRIVE", drive.to_owned()),
+        ("HOMEPATH", home.to_owned()),
+        ("APPDATA", format!(r"{profile}\AppData\Roaming")),
+        ("LOCALAPPDATA", local.clone()),
+        ("TEMP", format!(r"{local}\Temp")),
+        ("TMP", format!(r"{local}\Temp")),
+    ];
+    for (name, value) in own {
+        pairs.push((name.to_owned(), value));
+    }
+    for (name, value) in extra {
         if name.is_empty()
             || name.contains('=')
             || name.chars().any(char::is_control)
@@ -253,6 +324,14 @@ fn environment_block(launch: &Launch<'_>, password: &[u16]) -> Result<Vec<u16>, 
         pairs.retain(|(existing, _)| !existing.eq_ignore_ascii_case(name));
         pairs.push((name.clone(), value.clone()));
     }
+    Ok(pairs)
+}
+
+/// The environment as a Unicode block: `NAME=VALUE` entries, each ending in NUL, and one
+/// more NUL at the end. Windows wants the entries sorted by name.
+fn environment_block(launch: &Launch<'_>, profile: &Path) -> Result<Vec<u16>, LaunchError> {
+    let host = |name: &str| std::env::var(name).ok();
+    let mut pairs = environment_pairs(&host, launch.account, profile, launch.env)?;
     pairs.sort_by_key(|(name, _)| name.to_ascii_lowercase());
     let mut block = Vec::new();
     for (name, value) in pairs {
@@ -261,37 +340,6 @@ fn environment_block(launch: &Launch<'_>, password: &[u16]) -> Result<Vec<u16>, 
     }
     block.push(0);
     Ok(block)
-}
-
-/// Reads the `NAME=VALUE` entries of a Unicode environment block.
-fn read_block(raw: *const c_void) -> Vec<(String, String)> {
-    let mut pairs = Vec::new();
-    let mut at = raw.cast::<u16>();
-    loop {
-        let mut length = 0usize;
-        // SAFETY: the block ends with an empty entry, so each entry ends with a NUL and
-        // the scan stops there.
-        while unsafe { *at.add(length) } != 0 {
-            length += 1;
-        }
-        if length == 0 {
-            break;
-        }
-        // SAFETY: `length` units were just read from `at`.
-        let entry = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(at, length) });
-        // A name may begin with `=` (drive entries), so the split starts after the first character.
-        if let Some(split) = entry
-            .char_indices()
-            .skip(1)
-            .find(|&(_, c)| c == '=')
-            .map(|(i, _)| i)
-        {
-            pairs.push((entry[..split].to_owned(), entry[split + 1..].to_owned()));
-        }
-        // SAFETY: moves past this entry and its NUL, onto the next entry or the final NUL.
-        at = unsafe { at.add(length + 1) };
-    }
-    pairs
 }
 
 /// `"program" arg1 arg2`, with each argument quoted when it holds a space.
@@ -319,4 +367,112 @@ fn api(context: &'static str, error: &::windows::core::Error) -> LaunchError {
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pairs(host: &[(&str, &str)], extra: &[(&str, &str)]) -> Vec<(String, String)> {
+        let lookup = |name: &str| {
+            host.iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, value)| (*value).to_owned())
+        };
+        let extra: Vec<(String, String)> = extra
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        environment_pairs(
+            &lookup,
+            "pks-sandbox",
+            Path::new(r"C:\Users\pks-sandbox"),
+            &extra,
+        )
+        .unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    fn get<'a>(list: &'a [(String, String)], name: &str) -> Option<&'a str> {
+        list.iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+
+    const HOST: [(&str, &str); 6] = [
+        ("SystemRoot", r"C:\Windows"),
+        ("ProgramFiles", r"C:\Program Files"),
+        ("COMPUTERNAME", "LAPTOP"),
+        ("USERNAME", "alice"),
+        ("GITHUB_TOKEN", "secret-token-value"),
+        (
+            "PATH",
+            r"C:\Windows\System32;C:\Users\alice\.cargo\bin;C:\Program Files\Git\cmd;C:\Tools",
+        ),
+    ];
+
+    #[test]
+    fn only_machine_wide_variables_come_from_the_host() {
+        let list = pairs(&HOST, &[]);
+        assert_eq!(get(&list, "SystemRoot"), Some(r"C:\Windows"));
+        assert_eq!(
+            get(&list, "GITHUB_TOKEN"),
+            None,
+            "a secret must not be passed on"
+        );
+        assert_ne!(get(&list, "USERNAME"), Some("alice"));
+    }
+
+    #[test]
+    fn the_account_gets_its_own_profile_variables() {
+        let list = pairs(&HOST, &[]);
+        assert_eq!(get(&list, "USERNAME"), Some("pks-sandbox"));
+        assert_eq!(get(&list, "USERPROFILE"), Some(r"C:\Users\pks-sandbox"));
+        assert_eq!(get(&list, "HOMEDRIVE"), Some("C:"));
+        assert_eq!(get(&list, "HOMEPATH"), Some(r"\Users\pks-sandbox"));
+        assert_eq!(
+            get(&list, "APPDATA"),
+            Some(r"C:\Users\pks-sandbox\AppData\Roaming")
+        );
+        assert_eq!(
+            get(&list, "TEMP"),
+            Some(r"C:\Users\pks-sandbox\AppData\Local\Temp")
+        );
+    }
+
+    #[test]
+    fn the_path_keeps_system_folders_and_drops_the_users_and_other_folders() {
+        let list = pairs(&HOST, &[]);
+        assert_eq!(
+            get(&list, "PATH"),
+            Some(r"C:\Windows\System32;C:\Program Files\Git\cmd")
+        );
+    }
+
+    #[test]
+    fn the_callers_variables_replace_a_variable_of_the_same_name() {
+        let list = pairs(
+            &HOST,
+            &[
+                ("temp", r"D:\scratch"),
+                ("HTTP_PROXY", "http://127.0.0.1:3129"),
+            ],
+        );
+        assert_eq!(get(&list, "TEMP"), Some(r"D:\scratch"));
+        assert_eq!(get(&list, "HTTP_PROXY"), Some("http://127.0.0.1:3129"));
+        assert_eq!(
+            list.iter()
+                .filter(|(k, _)| k.eq_ignore_ascii_case("temp"))
+                .count(),
+            1,
+            "a replaced variable must appear once"
+        );
+    }
+
+    #[test]
+    fn a_variable_that_cannot_be_passed_is_refused() {
+        let extra = vec![("A=B".to_owned(), "x".to_owned())];
+        let lookup = |_: &str| None;
+        let refused = environment_pairs(&lookup, "a", Path::new(r"C:\Users\a"), &extra);
+        assert!(matches!(refused, Err(LaunchError::BadInput(_))));
+    }
 }
