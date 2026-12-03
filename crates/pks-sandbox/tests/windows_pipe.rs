@@ -342,3 +342,29 @@ fn a_session_end_ends_a_program_of_the_account_that_is_still_running() {
         "the session end must end the program (exit code 1 is the cleanup's)"
     );
 }
+
+#[test]
+fn requests_sent_one_after_another_all_get_an_answer() {
+    let _sandbox = common::SandboxAccount::ensure();
+    require_administrator();
+    let _pipe = lock_pipe();
+    let owner_sid = account::current_user_sid().expect("read the owner SID");
+    let log = GrantLog::new(log_file());
+    // The service makes a new pipe instance after each request. A client that sends the
+    // next request at once must still get through, with no retry of its own.
+    let server = std::thread::spawn(move || {
+        let mut session = pipe::Session::new();
+        (0..3)
+            .map(|_| pipe::serve_one(&owner_sid, &log, &mut session).is_ok())
+            .collect::<Vec<_>>()
+    });
+    let mut replies = Vec::new();
+    for _ in 0..3 {
+        match pipe::send("PASSWORD") {
+            Ok(reply) => replies.push(reply.starts_with("PASSWORD ")),
+            Err(error) => panic!("a back-to-back request failed: {error}"),
+        }
+    }
+    assert_eq!(replies, vec![true, true, true]);
+    assert_eq!(join(server), vec![true, true, true]);
+}

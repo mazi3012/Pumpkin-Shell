@@ -44,6 +44,12 @@ const LINE_MAX: usize = 4096;
 const SDDL_REVISION_1: u32 = 1;
 /// Error code: a client connected before ConnectNamedPipe was called.
 const ERROR_PIPE_CONNECTED: u32 = 535;
+/// Error codes of a pipe that is not there yet and of one that is serving another client.
+const ERROR_FILE_NOT_FOUND_CODE: u32 = 2;
+const ERROR_PIPE_BUSY_CODE: u32 = 231;
+/// How long `send` waits for the pipe, and how often it tries.
+const SEND_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+const SEND_STEP: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// A request from the host.
 #[derive(Debug, PartialEq, Eq)]
@@ -419,22 +425,42 @@ pub fn serve_one(
 /// Fails when the pipe cannot be opened or the reply cannot be read.
 pub fn send(request_line: &str) -> Result<String, PipeError> {
     let name = wide(PIPE_NAME);
-    // SAFETY: the name buffer lives until CreateFileW returns.
-    let client = unsafe {
-        CreateFileW(
-            PCWSTR(name.as_ptr()),
-            GENERIC_READ.0 | GENERIC_WRITE.0,
-            FILE_SHARE_NONE,
-            None,
-            OPEN_EXISTING,
-            FILE_ATTRIBUTE_NORMAL,
-            None,
-        )
-    }
-    .map_err(|e| PipeError::Api {
-        context: "CreateFileW (pipe)",
-        message: e.to_string(),
-    })?;
+    // The service answers one request per pipe instance and then makes a new one, so a
+    // client that arrives in between finds no pipe (file not found) or a busy one. Both
+    // are waited out for a few seconds; any other error, or a service that is not there,
+    // is reported at the end of the wait.
+    let deadline = std::time::Instant::now() + SEND_WAIT;
+    let client = loop {
+        // SAFETY: the name buffer lives until CreateFileW returns.
+        let opened = unsafe {
+            CreateFileW(
+                PCWSTR(name.as_ptr()),
+                GENERIC_READ.0 | GENERIC_WRITE.0,
+                FILE_SHARE_NONE,
+                None,
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL,
+                None,
+            )
+        };
+        match opened {
+            Ok(handle) => break handle,
+            Err(error)
+                if matches!(
+                    error.code().0 as u32 & 0xFFFF,
+                    ERROR_FILE_NOT_FOUND_CODE | ERROR_PIPE_BUSY_CODE
+                ) && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(SEND_STEP);
+            }
+            Err(error) => {
+                return Err(PipeError::Api {
+                    context: "CreateFileW (pipe)",
+                    message: error.to_string(),
+                });
+            }
+        }
+    };
     let client = Handle(client);
     write_all(client.0, format!("{request_line}\n").as_bytes())?;
     read_line(client.0)
