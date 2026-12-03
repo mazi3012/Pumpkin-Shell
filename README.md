@@ -8,9 +8,10 @@ AI in the IDE can read and change the project, but it cannot reach your SSH
 keys, cloud logins, host files outside the project, or the internet except
 through a checked proxy.
 
-Version 1.0.5 supports **Linux** and **Kiro**. The Windows sandbox, VS Code,
-Cursor and Windsurf come after the first release. A Windows download without
-the sandbox is in preview: see [Install on Windows](#install-on-windows-preview-no-sandbox-yet).
+Version 1.0.5 supports **Linux** and **Kiro**. The Windows sandbox is built on
+the branch `phase-16b-windows-kiro` and is not released yet. VS Code, Cursor and
+Windsurf come after that. The released Windows download has no sandbox: see
+[Install on Windows](#install-on-windows-preview-no-sandbox-yet).
 
 License: MIT (see [LICENSE](LICENSE)).
 
@@ -193,11 +194,47 @@ The release notes and the escape corpus are in
 
 ## Install on Windows (preview, no sandbox yet)
 
-**Read this first.** The Windows sandbox is not built yet (it is Phase 16).
-On Windows, `pumpkin-shell kiro` stops with a "Linux-only" message and `doctor`
-does not run. What the Windows download gives you today is the command-line
-program. CI builds it on Windows and runs `scan --ci` on it; other commands
-have not been checked on Windows. If you want the sandbox, use Linux.
+**Read this first.** The released Windows download is the command-line program
+without the sandbox. `pumpkin-shell kiro` on that download stops with a
+"Linux-only" message. CI builds it on Windows and runs `scan --ci` on it; other
+commands have not been checked on Windows. If you want the sandbox today, use
+Linux, or build the Windows sandbox from the branch described below.
+
+### Windows sandbox (in review, build from source)
+
+The branch `phase-16b-windows-kiro` runs Kiro as a separate local account,
+`pks-sandbox`, from a copy under `C:\Program Files\Pumpkin-Shell`. It is not
+released. Kiro must already be installed for your user (in
+`%LOCALAPPDATA%\Programs\Kiro`). Run these in an administrator PowerShell,
+once:
+
+```powershell
+pumpkin-shell windows install     # account, service, Kiro copy
+pumpkin-shell windows service start
+```
+
+Then, from a normal PowerShell, `pumpkin-shell doctor` shows what is ready, and
+`pumpkin-shell kiro C:\path\to\project` opens the project. Close the Kiro window
+to end the session; the repo access, the settings-folder access and the Kiro
+processes are removed then. The service starts manually, so run `windows service start` again
+after a reboot. To remove everything, run `pumpkin-shell windows uninstall` in an
+administrator PowerShell.
+
+Limits of the Windows sandbox, compared with Linux:
+
+- It is not a box. The sandbox account is a normal local user, and the Kiro window
+  shares your desktop (clipboard, screen). Whether the account can read your
+  profile has not been tested yet.
+- Network: TCP to any IPv4 loopback port is allowed, so the sandbox can reach
+  services on this machine that listen on 127.0.0.1. Other hosts, IPv6 and DNS
+  are blocked. Kiro's agent needs the loopback access.
+- Protected files (`.git/hooks`, `.kiro/hooks`, `.kiro/settings`) are write-denied
+  to the sandbox. There is no staged-write review yet (`review`, `allow-write`).
+- No brokers (URL open, sign-in callback, git push approval), no decoy files,
+  no exec or connect monitor, no pause on a critical finding, no `--publish`.
+- `watch`, `resume`, `kill` and `restore` are Linux-only.
+- Kiro sign-in is kept in `%LOCALAPPDATA%\Pumpkin-Shell\kiro-user-data`; you sign
+  in once.
 
 **Windows will show a warning.** The download is not signed with a Windows
 (Authenticode) certificate yet, so Microsoft Defender SmartScreen may say

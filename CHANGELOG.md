@@ -9,9 +9,17 @@
   sandbox yet, and it is not signed with an Authenticode certificate, so Windows
   shows a SmartScreen warning. The README says so.
 
+- Windows sandbox, on branch `phase-16b-windows-kiro` (not released): `pumpkin-shell kiro`
+  runs Kiro as the separate local account `pks-sandbox`, with its own settings folder
+  (updates off), network filters that allow only loopback TCP, and a session cleanup on
+  window close. `windows install` sets up the account, the service and the Kiro copy in
+  one administrator command; `windows uninstall` removes them. `doctor` reports the
+  account, the service and the Kiro copy on Windows.
+- Windows sandbox limits are listed in the README. Loopback TCP to any port is an
+  exception to the sandbox rules (PRD section 11), needed for Kiro's agent.
+
 ### Fixed
-- On Windows, `kiro` refuses before printing a banner that claimed a sandbox, and before starting the dashboard server.
-- Windows sandbox account (Phase 16a, in progress): `pumpkin-shell windows install` and `uninstall` (run as administrator). They are not yet connected to `kiro`.
+- Restored the project README, which had been replaced by a personal profile text.
 
 ## 1.0.5 - 2026-12-01
 ### Added
