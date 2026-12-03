@@ -77,10 +77,11 @@ fn kiro_without_a_folder_and_without_zenity_names_the_command_to_run() {
 
 #[cfg(not(target_os = "linux"))]
 #[test]
-fn kiro_on_windows_refuses_without_claiming_a_sandbox_or_starting_a_dashboard() {
-    // Phase 16 is not built: the Windows build must not print a sandbox banner or start a server.
+fn kiro_on_windows_refuses_publish_without_claiming_a_sandbox_or_starting_a_dashboard() {
+    // Published ports are not built on Windows. The refusal must come before any session
+    // starts: no banner, no dashboard, no Kiro.
     let out = Command::new(env!("CARGO_BIN_EXE_pumpkin-shell"))
-        .args(["kiro", "."])
+        .args(["kiro", ".", "--publish", "3000"])
         .env("NO_COLOR", "1")
         .output()
         .unwrap();
@@ -90,7 +91,10 @@ fn kiro_on_windows_refuses_without_claiming_a_sandbox_or_starting_a_dashboard() 
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    assert!(all.contains("Linux-only"), "{all}");
+    assert!(
+        all.contains("--publish is not available on Windows yet"),
+        "{all}"
+    );
     assert!(!all.contains("Sandbox on"), "{all}");
     assert!(!all.contains("Dashboard"), "{all}");
 }

@@ -84,6 +84,16 @@ fn requests_that_are_not_allowed_are_refused() {
     );
 }
 
+/// The pipe has one fixed name and one instance, so tests that run a real server take
+/// this lock. The service itself answers one request at a time.
+static PIPE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn lock_pipe() -> std::sync::MutexGuard<'static, ()> {
+    PIPE_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Removes a test folder when the test ends, even after a failed assertion.
 struct Scratch(PathBuf);
 
@@ -106,6 +116,7 @@ fn require_administrator() {
 
 #[test]
 fn a_grant_and_a_revoke_travel_through_the_pipe_and_change_the_access_list() {
+    let _pipe = lock_pipe();
     let _sandbox = common::SandboxAccount::ensure();
     require_administrator();
     let folder = temp_folder();
@@ -117,7 +128,9 @@ fn a_grant_and_a_revoke_travel_through_the_pipe_and_change_the_access_list() {
 
     let grant_owner = owner_sid.clone();
     let grant_log = GrantLog::new(log_file());
-    let server = std::thread::spawn(move || pipe::serve_one(&grant_owner, &grant_log));
+    let server = std::thread::spawn(move || {
+        pipe::serve_one(&grant_owner, &grant_log, &mut pipe::Session::new())
+    });
     let granted = send_when_ready(&format!("GRANT {}", folder.display()));
     let served = join(server);
     assert_eq!(granted, "OK", "the grant should be applied");
@@ -136,7 +149,9 @@ fn a_grant_and_a_revoke_travel_through_the_pipe_and_change_the_access_list() {
 
     let revoke_owner = owner_sid;
     let revoke_log = GrantLog::new(log_file());
-    let server = std::thread::spawn(move || pipe::serve_one(&revoke_owner, &revoke_log));
+    let server = std::thread::spawn(move || {
+        pipe::serve_one(&revoke_owner, &revoke_log, &mut pipe::Session::new())
+    });
     let revoked = send_when_ready(&format!("REVOKE {}", folder.display()));
     let served = join(server);
     assert_eq!(revoked, "OK", "the revoke should be applied");
@@ -187,4 +202,224 @@ fn access_list(folder: &Path) -> String {
 fn unique_seq() -> u32 {
     static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+}
+
+#[test]
+fn the_session_requests_are_parsed() {
+    assert!(matches!(
+        pipe::parse_request("SESSION START 4242"),
+        Ok(Request::SessionStart { host_pid: 4242 })
+    ));
+    assert!(matches!(
+        pipe::parse_request("SESSION END"),
+        Ok(Request::SessionEnd)
+    ));
+}
+
+#[test]
+fn a_session_installs_its_filters_once_and_ends_them() {
+    let _pipe = lock_pipe();
+    let _sandbox = common::SandboxAccount::ensure();
+    let elevated = account::is_elevated().unwrap_or_else(|e| panic!("read the token: {e}"));
+    assert!(
+        elevated,
+        "this test installs WFP filters: run it from an administrator shell"
+    );
+    let log = GrantLog::new(log_file());
+    let owner = account::current_user_sid().expect("read the owner SID");
+    let me = std::process::id();
+    let mut session = pipe::Session::new();
+    assert_eq!(
+        pipe::handle(
+            Request::SessionStart { host_pid: me },
+            &log,
+            &owner,
+            &mut session
+        ),
+        "OK"
+    );
+    assert_eq!(
+        pipe::handle(
+            Request::SessionStart { host_pid: me },
+            &log,
+            &owner,
+            &mut session
+        ),
+        "ERR a session is already running"
+    );
+    assert_eq!(
+        pipe::handle(Request::SessionEnd, &log, &owner, &mut session),
+        "OK"
+    );
+    assert_eq!(
+        pipe::handle(Request::SessionEnd, &log, &owner, &mut session),
+        "OK"
+    );
+}
+
+#[test]
+fn the_password_request_is_parsed() {
+    assert!(matches!(
+        pipe::parse_request("PASSWORD"),
+        Ok(Request::Password)
+    ));
+}
+
+#[test]
+fn the_password_travels_through_the_pipe_and_never_prints() {
+    let _pipe = lock_pipe();
+    let _sandbox = common::SandboxAccount::ensure();
+    require_administrator();
+    let stored = match account::stored_password(SANDBOX_ACCOUNT) {
+        Ok(Some(value)) => value,
+        Ok(None) => panic!("no password is stored for {SANDBOX_ACCOUNT}"),
+        Err(error) => panic!("read the stored password: {error}"),
+    };
+    let owner_sid = match account::current_user_sid() {
+        Ok(text) => text,
+        Err(error) => panic!("read the owner SID: {error}"),
+    };
+    let log = GrantLog::new(log_file());
+    let server =
+        std::thread::spawn(move || pipe::serve_one(&owner_sid, &log, &mut pipe::Session::new()));
+    // The client side: wait for the pipe, then ask for the password.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let received = loop {
+        match pipe::fetch_password() {
+            Ok(secret) => break secret,
+            Err(error) => {
+                assert!(
+                    Instant::now() < deadline,
+                    "the pipe did not answer: {error}"
+                );
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    };
+    let served = join(server);
+    assert!(
+        served.is_ok(),
+        "the server should serve the request: {served:?}"
+    );
+    assert_eq!(
+        received.expose(),
+        stored,
+        "the password must arrive unchanged"
+    );
+    let shown = format!("{received:?}");
+    assert!(
+        !shown.contains(&stored),
+        "the password must never appear in Debug output"
+    );
+}
+
+#[test]
+fn a_session_end_ends_a_program_of_the_account_that_is_still_running() {
+    let _pipe = lock_pipe();
+    use pks_sandbox::windows::launch::{self, Launch};
+    let _sandbox = common::SandboxAccount::ensure();
+    require_administrator();
+    let secret = match account::stored_password(SANDBOX_ACCOUNT) {
+        Ok(Some(value)) => value,
+        Ok(None) => panic!("no password is stored for {SANDBOX_ACCOUNT}"),
+        Err(error) => panic!("read the stored password: {error}"),
+    };
+    let program = PathBuf::from(r"C:\Windows\System32\PING.EXE");
+    let args = vec!["-n".to_owned(), "120".to_owned(), "127.0.0.1".to_owned()];
+    let running = launch::start(&Launch {
+        account: SANDBOX_ACCOUNT,
+        password: &secret,
+        program: &program,
+        args: &args,
+        directory: Path::new(r"C:\Windows\System32"),
+        env: &[],
+    })
+    .unwrap_or_else(|e| panic!("start ping as {SANDBOX_ACCOUNT}: {e}"));
+    assert_eq!(
+        running.wait(1_000).unwrap_or_else(|e| panic!("wait: {e}")),
+        None,
+        "the program must be running before the session ends"
+    );
+
+    let log = GrantLog::new(log_file());
+    let owner = account::current_user_sid().expect("read the owner SID");
+    let mut session = pipe::Session::new();
+    assert_eq!(
+        pipe::handle(Request::SessionEnd, &log, &owner, &mut session),
+        "OK",
+        "the cleanup must succeed"
+    );
+    assert_eq!(
+        running.wait(10_000).unwrap_or_else(|e| panic!("wait: {e}")),
+        Some(1),
+        "the session end must end the program (exit code 1 is the cleanup's)"
+    );
+}
+
+#[test]
+fn requests_sent_one_after_another_all_get_an_answer() {
+    let _sandbox = common::SandboxAccount::ensure();
+    require_administrator();
+    let _pipe = lock_pipe();
+    let owner_sid = account::current_user_sid().expect("read the owner SID");
+    let log = GrantLog::new(log_file());
+    // The service makes a new pipe instance after each request. A client that sends the
+    // next request at once must still get through, with no retry of its own.
+    let server = std::thread::spawn(move || {
+        let mut session = pipe::Session::new();
+        (0..3)
+            .map(|_| pipe::serve_one(&owner_sid, &log, &mut session).is_ok())
+            .collect::<Vec<_>>()
+    });
+    let mut replies = Vec::new();
+    for _ in 0..3 {
+        match pipe::send("PASSWORD") {
+            Ok(reply) => replies.push(reply.starts_with("PASSWORD ")),
+            Err(error) => panic!("a back-to-back request failed: {error}"),
+        }
+    }
+    assert_eq!(replies, vec![true, true, true]);
+    assert_eq!(join(server), vec![true, true, true]);
+}
+
+#[test]
+fn a_session_whose_host_has_gone_is_replaced_by_the_next_one() {
+    let _pipe = lock_pipe();
+    let _sandbox = common::SandboxAccount::ensure();
+    require_administrator();
+    let log = GrantLog::new(log_file());
+    let owner = account::current_user_sid().expect("read the owner SID");
+    // A host that started and exited: its process id is no longer running.
+    let mut gone = std::process::Command::new("cmd.exe")
+        .args(["/c", "exit"])
+        .spawn()
+        .expect("start a short process");
+    let gone_pid = gone.id();
+    let _ = gone.wait();
+    let mut session = pipe::Session::new();
+    assert_eq!(
+        pipe::handle(
+            Request::SessionStart { host_pid: gone_pid },
+            &log,
+            &owner,
+            &mut session
+        ),
+        "OK"
+    );
+    // The host is gone, so the next start replaces the stale session instead of refusing.
+    let me = std::process::id();
+    assert_eq!(
+        pipe::handle(
+            Request::SessionStart { host_pid: me },
+            &log,
+            &owner,
+            &mut session
+        ),
+        "OK",
+        "a stale session must not block the next one"
+    );
+    assert_eq!(
+        pipe::handle(Request::SessionEnd, &log, &owner, &mut session),
+        "OK"
+    );
 }

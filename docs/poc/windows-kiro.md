@@ -94,6 +94,38 @@ As `pks-sandbox`, try to read `C:\Users\<you>\.ssh`. It must be denied.
 - A `runas /profile` run created `C:\Users\pks-sandbox`. This did not fix the error 3, so the profile was not the cause.
 - Closing the launcher kills the job. Process tree checked: `cmd` and its child `ping`.
 - Scheduled-task escape check: not proven. Findings in order: (1) a task registered as interactive-only, which `schtasks` allows, never ran; (2) a task registered with `/np` or the PowerShell cmdlets failed with "Access denied" from the sandbox user; (3) the same registration failed from an admin window too. A batch-logon right was granted to `pks-sandbox` during the attempt (`scripts/poc/windows-batch-logon-right.ps1`). It did not help. It was removed on 2026-12-02 with `-Remove`, and the removal was verified in the security policy. The check moves to Phase 16, where a service owns task registration and cleanup.
-- Firewall: rules `PKS sandbox block outbound IPv4` and `IPv6` (`scripts/poc/windows-network-rules.ps1`). Remove with `-Remove`.
+- Firewall: rules `PKS sandbox block outbound IPv4` and `IPv6` were a Phase 6 stand-in. Replaced by WFP filters in Phase 16b step 16.5 (`crates/pks-sandbox/src/windows/network.rs`). The rules were removed in the Phase 16b cleanup, and `scripts/poc/windows-network-rules.ps1` was deleted.
 - Kiro: the original install under the user profile exits with code 1 before writing a log. A copy under `C:\Users\Public\KiroCopy` runs as `pks-sandbox`. Cause of the original failure not found.
 - Open: the Windows Firewall rule for `-LocalUser` must allow only 127.0.0.1 on the proxy port. Check the current Microsoft docs before using it.
+
+## Phase 16b step 16.7: why the original install exits with code 1 (2026-12-02)
+
+Probes run as `pks-sandbox` through CreateProcessWithLogonW (LOGON_WITH_PROFILE), elevated, and removed afterwards. Each probe waited up to 20 seconds.
+
+| Case | Install path | Environment | Result |
+|---|---|---|---|
+| A | `C:\Users\91840\AppData\Local\Programs\Kiro` (original) | owner's (inherited) | exit 1 after 150 ms |
+| B | same | sandbox profile (APPDATA, LOCALAPPDATA, USERPROFILE, TEMP set) | exit 1 after 89 ms |
+| C | `C:\Users\Public\KiroCopy` (copy of the same files) | owner's | still running after 20 s |
+| D | original, with `--user-data-dir` in the sandbox profile | sandbox profile | exit 1 after 76 ms |
+| E | `C:\Users\91840\AppData\Local\Programs\KiroProbe` (copy made inside the owner's profile, with the same `Users`/`Authenticated Users` RX grants as the original) | sandbox profile | exit 1 after 517 ms |
+| F | as E, with `--enable-logging=file` | sandbox profile | exit 1 after 152 ms; Chromium wrote no log |
+
+What the probes rule out:
+- The environment (case B). The original also exits with the sandbox environment.
+- The user-data folder and a running instance: the owner's Kiro was running from the original path, but case E uses a different path and still exits.
+- The file contents: the original and the copy differ only in generated Node compile-cache files under `resources\app\node-compile-cache`.
+- Permissions on the install folder: E has the same grants as the original.
+- Windows crash reports: none for Kiro in the Application log. The exit is a normal exit with code 1.
+
+What the probes show:
+- The copy under `C:\Users\Public` runs. A copy under the owner's profile exits, even with the same grants and file contents.
+- The exit happens before Chromium starts logging (case F), so Kiro quits during its earliest startup code.
+
+Not known yet: the check that makes Kiro quit. The next step is to find it, or to choose a different install location.
+
+### Result: Kiro under Program Files (2026-12-02)
+
+A copy of the real install (7,224 files) made by `copy_ide` into `C:\Program Files\PKS-Test-kiro-real\Kiro` was started as `pks-sandbox` (CreateProcessWithLogonW, the same environment as case A). Kiro was still running after 20 seconds. The test copy was removed afterwards, and its child processes and files were removed with the elevated clean-up.
+
+This fixes the sandboxed install location: the IDE runs from `C:\Program Files`, not from the user's profile.

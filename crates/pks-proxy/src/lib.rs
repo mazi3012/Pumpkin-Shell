@@ -14,7 +14,6 @@
 
 pub mod addr;
 pub mod engine;
-#[cfg(unix)]
 pub mod server;
 
 pub use engine::{
@@ -22,3 +21,4 @@ pub use engine::{
 };
 #[cfg(unix)]
 pub use server::serve;
+pub use server::serve_tcp;

@@ -1,13 +1,16 @@
 //! The mirror's HTTP endpoint (PRD FR-REG, Phase 14).
 //!
-//! HTTP/1.1 over a Unix socket on the host. The sandbox reaches it through its
-//! loopback relay, so nothing else can. Only `GET` is accepted. A request head
+//! HTTP/1.1 over a Unix socket on the host (Linux), where the sandbox reaches it through
+//! its loopback relay, or over a loopback TCP port (Windows), where the sandbox account
+//! connects directly and the network filters allow only that port. Only `GET` is accepted. A request head
 //! over 8 KiB is refused, and so is a target with a control character or a
 //! `..` segment. One request is answered at a time, because the upstream
 //! runtime is single-threaded. The connection is closed after each answer.
 
 use std::io::{self, Read, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::net::{IpAddr, TcpListener};
+#[cfg(unix)]
+use std::os::unix::net::UnixListener;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -23,10 +26,11 @@ const READ_TIMEOUT: Duration = Duration::from_secs(20);
 /// or an install script). The caller writes it to the session log.
 pub type Record = Arc<dyn Fn(&str) + Send + Sync>;
 
-/// Serves requests until `stop` is set.
+/// Serves requests on a Unix socket until `stop` is set.
 ///
 /// # Errors
 /// Fails when the listener cannot be set up or stops accepting.
+#[cfg(unix)]
 pub fn serve<S: Source + 'static>(
     listener: UnixListener,
     mirror: Arc<Mirror<S>>,
@@ -34,13 +38,71 @@ pub fn serve<S: Source + 'static>(
     stop: Arc<AtomicBool>,
 ) -> io::Result<()> {
     listener.set_nonblocking(true)?;
+    accept_loop(
+        mirror,
+        record,
+        &stop,
+        || listener.accept().map(|(stream, _)| stream),
+        |stream| {
+            let _ = stream.set_nonblocking(false);
+            stream.set_read_timeout(Some(READ_TIMEOUT))
+        },
+    )
+}
+
+/// Serves requests on a loopback TCP listener until `stop` is set. A listener that is not
+/// on a loopback address is refused, because the mirror has no other protection.
+///
+/// # Errors
+/// Fails when the listener is not on loopback, cannot be set up, or stops accepting.
+pub fn serve_tcp<S: Source + 'static>(
+    listener: TcpListener,
+    mirror: Arc<Mirror<S>>,
+    record: Record,
+    stop: Arc<AtomicBool>,
+) -> io::Result<()> {
+    match listener.local_addr()?.ip() {
+        IpAddr::V4(ip) if ip.is_loopback() => {}
+        IpAddr::V6(ip) if ip.is_loopback() => {}
+        other => {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("the mirror listens only on loopback, not on {other}"),
+            ));
+        }
+    }
+    listener.set_nonblocking(true)?;
+    accept_loop(
+        mirror,
+        record,
+        &stop,
+        || listener.accept().map(|(stream, _)| stream),
+        |stream| {
+            let _ = stream.set_nonblocking(false);
+            stream.set_read_timeout(Some(READ_TIMEOUT))
+        },
+    )
+}
+
+/// The accept loop shared by both listener kinds. `accept` returns the next client and
+/// `prepare` makes it blocking with a read timeout; a client that cannot be prepared is
+/// dropped.
+fn accept_loop<S: Source + 'static, T: Read + Write + Send + 'static>(
+    mirror: Arc<Mirror<S>>,
+    record: Record,
+    stop: &AtomicBool,
+    mut accept: impl FnMut() -> io::Result<T>,
+    prepare: impl Fn(&T) -> io::Result<()>,
+) -> io::Result<()> {
     // Each connection is read in its own thread, so a client that sends
     // nothing cannot hold up the others. The answers still come one at a time.
     let turn = Arc::new(Mutex::new(()));
     while !stop.load(Ordering::Relaxed) {
-        match listener.accept() {
-            Ok((stream, _)) => {
-                let _ = stream.set_nonblocking(false);
+        match accept() {
+            Ok(stream) => {
+                if prepare(&stream).is_err() {
+                    continue;
+                }
                 let (mirror, record, turn) =
                     (Arc::clone(&mirror), Arc::clone(&record), Arc::clone(&turn));
                 std::thread::spawn(move || {
@@ -58,7 +120,7 @@ pub fn serve<S: Source + 'static>(
 
 /// Reads one request head, up to the blank line, byte by byte so nothing past
 /// it is consumed. `None` when the head is larger than [`MAX_HEAD`].
-fn read_head(stream: &mut UnixStream) -> io::Result<Option<Vec<u8>>> {
+fn read_head(stream: &mut impl Read) -> io::Result<Option<Vec<u8>>> {
     let mut head = Vec::with_capacity(256);
     let mut byte = [0u8; 1];
     loop {
@@ -88,7 +150,7 @@ fn reason(status: u16) -> &'static str {
     }
 }
 
-fn write_reply(stream: &mut UnixStream, reply: &Reply) -> io::Result<()> {
+fn write_reply(stream: &mut impl Write, reply: &Reply) -> io::Result<()> {
     let head = format!(
         "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         reply.status,
@@ -100,7 +162,7 @@ fn write_reply(stream: &mut UnixStream, reply: &Reply) -> io::Result<()> {
     stream.write_all(&reply.body)
 }
 
-fn plain(stream: &mut UnixStream, status: u16, message: &str) -> io::Result<()> {
+fn plain(stream: &mut impl Write, status: u16, message: &str) -> io::Result<()> {
     let reply = Reply {
         status,
         content_type: "text/plain",
@@ -119,13 +181,12 @@ fn target_ok(target: &str) -> bool {
         && !target.split(['/', '?']).any(|segment| segment == "..")
 }
 
-fn answer<S: Source>(
-    mut stream: UnixStream,
+fn answer<S: Source, T: Read + Write>(
+    mut stream: T,
     mirror: &Mirror<S>,
     record: &Record,
     turn: &Mutex<()>,
 ) -> io::Result<()> {
-    stream.set_read_timeout(Some(READ_TIMEOUT))?;
     let Some(head) = read_head(&mut stream)? else {
         return plain(&mut stream, 431, "the request head is too large");
     };
@@ -157,11 +218,12 @@ fn answer<S: Source>(
     write_reply(&mut stream, &reply)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::upstream::UpstreamError;
     use std::io::{BufRead, BufReader};
+    use std::os::unix::net::UnixStream;
     use std::sync::Mutex;
 
     /// OSV that has no malware to report.
@@ -350,6 +412,109 @@ mod tests {
         let (status, _) = ask(&dir, b"GET /npm/pkg SPDY/3\r\n\r\n")?;
         assert!(status.starts_with("HTTP/1.1 400"), "{status}");
         stop.store(true, Ordering::Relaxed);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tcp_tests {
+    use super::*;
+    use crate::upstream::UpstreamError;
+    use std::io::{BufRead, BufReader};
+    use std::net::TcpStream;
+
+    struct CleanAdvisories;
+    impl crate::osv::Advisories for CleanAdvisories {
+        fn check(&self, _: &str, _: &str, _: &str) -> crate::osv::Verdict {
+            crate::osv::Verdict::Clean
+        }
+    }
+
+    /// A registry with one package whose only version is old enough.
+    struct OnePackage;
+    impl Source for OnePackage {
+        fn fetch(&self, _url: &str, _accept: Option<&str>) -> Result<Vec<u8>, UpstreamError> {
+            Ok(serde_json::json!({
+                "name": "pkg",
+                "dist-tags": { "latest": "1.0.0" },
+                "versions": {
+                    "1.0.0": { "dist": { "tarball": "https://registry.npmjs.org/pkg/-/pkg-1.0.0.tgz" } },
+                },
+                "time": { "1.0.0": "2014-01-01T00:00:00Z" },
+            })
+            .to_string()
+            .into_bytes())
+        }
+    }
+
+    fn mirror() -> Arc<Mirror<OnePackage>> {
+        Arc::new(Mirror::new(
+            OnePackage,
+            "http://127.0.0.1:3130",
+            Box::new(|| 1_800_000_000),
+            Box::new(CleanAdvisories),
+        ))
+    }
+
+    fn quiet() -> Record {
+        Arc::new(|_: &str| {})
+    }
+
+    /// Sends raw bytes to the server and returns the status line and the body.
+    fn ask(address: std::net::SocketAddr, raw: &[u8]) -> io::Result<(String, Vec<u8>)> {
+        let mut stream = TcpStream::connect(address)?;
+        stream.write_all(raw)?;
+        let mut reader = BufReader::new(stream);
+        let mut status = String::new();
+        reader.read_line(&mut status)?;
+        let mut length = 0usize;
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line)?;
+            if line == "\r\n" || line.is_empty() {
+                break;
+            }
+            if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                length = value.trim().parse().map_err(io::Error::other)?;
+            }
+        }
+        let mut body = vec![0u8; length];
+        reader.read_exact(&mut body)?;
+        Ok((status.trim_end().to_owned(), body))
+    }
+
+    #[test]
+    fn the_tcp_loop_serves_a_get_and_refuses_other_methods() -> io::Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let address = listener.local_addr()?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&stop);
+        let server = std::thread::spawn(move || serve_tcp(listener, mirror(), quiet(), flag));
+
+        let (status, body) = ask(address, b"GET /npm/pkg HTTP/1.1\r\nHost: x\r\n\r\n")?;
+        assert_eq!(status, "HTTP/1.1 200 OK");
+        let document: serde_json::Value =
+            serde_json::from_slice(&body).map_err(io::Error::other)?;
+        assert!(document["versions"].get("1.0.0").is_some(), "{document}");
+        let (status, _) = ask(address, b"POST /npm/pkg HTTP/1.1\r\n\r\n")?;
+        assert_eq!(status, "HTTP/1.1 405 Method Not Allowed");
+
+        stop.store(true, Ordering::Relaxed);
+        let ended = server
+            .join()
+            .map_err(|_| io::Error::other("the server panicked"))?;
+        assert!(ended.is_ok(), "{ended:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn the_tcp_loop_refuses_a_listener_that_is_not_on_loopback() -> io::Result<()> {
+        let listener = TcpListener::bind("0.0.0.0:0")?;
+        let result = serve_tcp(listener, mirror(), quiet(), Arc::new(AtomicBool::new(true)));
+        assert!(
+            matches!(&result, Err(e) if e.kind() == io::ErrorKind::PermissionDenied),
+            "{result:?}"
+        );
         Ok(())
     }
 }

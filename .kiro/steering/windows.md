@@ -1,16 +1,19 @@
 ---
 inclusion: auto
 name: windows
-description: "Windows sandbox backend for Pumpkin-Shell. Deferred until after the first release (Linux and Kiro only). Activates when Windows-specific configurations are referenced."
+description: "Windows sandbox backend for Pumpkin-Shell (PRD section 6.2, Phase 16b). Built on branch phase-16b-windows-kiro, not released. Activates when Windows-specific configurations are referenced."
 ---
+
+Source of truth: PRD section 6.2 (#[[file:docs/PRD.md]]). If this file and the PRD disagree, the PRD wins.
 
 ## Architecture
 
 | Component | Setting |
 |-----------|---------|
 | Sandbox user | `pks-sandbox` (local non-admin) |
-| Service | `Pumpkin-Shell Service` (LocalSystem, signed) |
-| Installation | Admin once (MSI), none per session |
+| Service | `PumpkinShellService` (LocalSystem, manual start), installed from `C:\Program Files\Pumpkin-Shell` |
+| Installation | `pumpkin-shell windows install` once, from an administrator shell (account, service, Kiro copy). No admin per session |
+| Kiro copy | `C:\Program Files\Pumpkin-Shell\ide\kiro`, run by `pks-sandbox` |
 
 ## Repo Access
 
@@ -33,9 +36,14 @@ Deny-write ACE for `pks-sandbox` on:
 ## Network
 
 - WFP filters keyed to `pks-sandbox` SID
-- Allow outbound only to loopback proxy port
-- Everything else (including DNS) blocked
-- Log as NET-DIRECT-CONNECT
+- Allow outbound TCP to any IPv4 loopback address (127.0.0.1, any port). This is a
+  documented exception to the loopback-only rule (PRD section 11), needed because
+  Kiro's agent connects to ports chosen at run time. The proxy (3129) and mirror (3130)
+  listen there
+- Everything else, including IPv6 and DNS (UDP), blocked
+- Open question: a narrower rule (only listeners the sandbox owns) needs a WFP
+  accept-layer check, not yet done (DECISIONS 2026-12-03)
+- Firewall cmdlets cannot be used for this: a plain block rule did not block loopback
 
 ## Process Lifetime
 

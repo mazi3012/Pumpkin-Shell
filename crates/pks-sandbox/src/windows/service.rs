@@ -313,8 +313,11 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
 
 /// Serves requests until the service stops.
 fn pipe_loop(owner: &str, log: &GrantLog) {
+    // The session's network filters last until this loop ends, so a stopped service
+    // leaves no filters behind.
+    let mut session = pipe::Session::new();
     while !STOPPING.load(Ordering::SeqCst) {
-        if pipe::serve_one(owner, log).is_err() {
+        if pipe::serve_one(owner, log, &mut session).is_err() {
             std::thread::sleep(PIPE_RETRY);
         }
     }

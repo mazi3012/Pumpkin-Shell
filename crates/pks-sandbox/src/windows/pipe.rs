@@ -24,13 +24,20 @@ use ::windows::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE,
     PIPE_WAIT,
 };
+use ::windows::Win32::System::Threading::{
+    GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+};
 use ::windows::core::PCWSTR;
 
 use super::account::{self, AccountError};
+use super::autostart;
 use super::grant_log::GrantLog;
+use super::network::{self, Engine};
 use super::owner;
+use super::processes;
 use super::protected;
 use super::repo::{self, RepoError};
+use super::tasks;
 
 /// The pipe the host and the service use.
 pub const PIPE_NAME: &str = r"\\.\pipe\pumpkin-shell-service";
@@ -40,6 +47,12 @@ const LINE_MAX: usize = 4096;
 const SDDL_REVISION_1: u32 = 1;
 /// Error code: a client connected before ConnectNamedPipe was called.
 const ERROR_PIPE_CONNECTED: u32 = 535;
+/// Error codes of a pipe that is not there yet and of one that is serving another client.
+const ERROR_FILE_NOT_FOUND_CODE: u32 = 2;
+const ERROR_PIPE_BUSY_CODE: u32 = 231;
+/// How long `send` waits for the pipe, and how often it tries.
+const SEND_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+const SEND_STEP: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// A request from the host.
 #[derive(Debug, PartialEq, Eq)]
@@ -48,6 +61,147 @@ pub enum Request {
     Grant(PathBuf),
     /// Remove the sandbox account's access to a folder.
     Revoke(PathBuf),
+    /// Install the network filters for the sandbox account. The session stays open until
+    /// `SessionEnd` or until the service stops.
+    SessionStart {
+        /// The process id of the host that asks. A session whose host is gone is stale.
+        host_pid: u32,
+    },
+    /// Remove the network filters of the session.
+    SessionEnd,
+    /// Give the sandbox account's password to the caller. The pipe is open only to SYSTEM,
+    /// Administrators and the installing account, so the sandbox account cannot ask.
+    Password,
+}
+
+/// A password received from the service. The bytes are cleared when it is dropped, it
+/// never appears in `Debug` output, and no error message contains it. Clearing is best
+/// effort: the standard library may have copied the bytes before they reached here.
+pub struct Secret(Vec<u8>);
+
+impl Secret {
+    /// The password as text. Empty if the bytes are not UTF-8, which the service never sends.
+    #[must_use]
+    pub fn expose(&self) -> &str {
+        std::str::from_utf8(&self.0).unwrap_or("")
+    }
+}
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secret(..)")
+    }
+}
+
+impl Drop for Secret {
+    fn drop(&mut self) {
+        self.0.fill(0);
+    }
+}
+
+/// Reply prefix of a password reply. A password reply is `PASSWORD <secret>`.
+const PASSWORD_REPLY: &str = "PASSWORD ";
+
+/// Asks the service for the sandbox account's password.
+///
+/// # Errors
+/// Fails when the service cannot be reached or refuses (the reply is then `ERR ...`).
+pub fn fetch_password() -> Result<Secret, PipeError> {
+    let reply = send("PASSWORD")?;
+    let secret = reply
+        .strip_prefix(PASSWORD_REPLY)
+        .map(|text| Secret(text.as_bytes().to_vec()));
+    // The reply text held the password. Clear it before checking the result.
+    let mut bytes = reply.into_bytes();
+    bytes.fill(0);
+    secret
+        .ok_or_else(|| PipeError::BadRequest("the service refused to give the password".to_owned()))
+}
+
+/// The network filters of the running session. The WFP engine holds them, and closing
+/// the engine removes them. The service keeps one `Session` for its whole life, so the
+/// filters go when the session ends or when the service stops.
+#[derive(Default)]
+pub struct Session {
+    engine: Option<Engine>,
+    /// The host that started the session. Zero when no session is running.
+    host_pid: u32,
+}
+
+impl Session {
+    /// A session with no filters installed.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Installs the network filters for the sandbox account, for the host host_pid. A session
+    /// that is still open but whose host has gone (closed or killed without ending the session)
+    /// is stale: it is cleaned up first, so the next session can start.
+    fn start(&mut self, host_pid: u32, log: &GrantLog, owner_sid: &str) -> Result<(), PipeError> {
+        if self.engine.is_some() {
+            if host_is_running(self.host_pid) {
+                return Err(PipeError::BadRequest(
+                    "a session is already running".to_owned(),
+                ));
+            }
+            self.engine = None;
+            self.host_pid = 0;
+            repair(log, owner_sid)?;
+            clean_up_account()?;
+        }
+        let sid = account::account_sid_text(account::SANDBOX_ACCOUNT)?;
+        let engine = Engine::open().map_err(|e| PipeError::Api {
+            context: "open the WFP engine",
+            message: e.to_string(),
+        })?;
+        network::install(&engine, &sid).map_err(|e| PipeError::Api {
+            context: "install the network filters",
+            message: e.to_string(),
+        })?;
+        self.engine = Some(engine);
+        self.host_pid = host_pid;
+        Ok(())
+    }
+
+    /// Ends the session: removes the network filters, then cleans up after the account.
+    /// A process started outside the Job Object (WMI, COM, Task Scheduler) is not reached
+    /// by the job, so every process of the account is ended, then its scheduled tasks, Run
+    /// keys and Startup items are removed (PRD FR-DET WIN-PERSIST). Every step runs even
+    /// when an earlier one failed, and the failures are reported together. Idempotent.
+    fn end(&mut self) -> Result<(), PipeError> {
+        self.engine = None;
+        self.host_pid = 0;
+        clean_up_account()
+    }
+}
+
+/// Ends the sandbox account's processes and removes its tasks and autostart entries.
+fn clean_up_account() -> Result<(), PipeError> {
+    let sid = account::lookup_account_sid(account::SANDBOX_ACCOUNT)?
+        .ok_or_else(|| PipeError::BadRequest("the sandbox account does not exist".to_owned()))?;
+    let sid_text = account::account_sid_text(account::SANDBOX_ACCOUNT)?;
+    let password = account::stored_password(account::SANDBOX_ACCOUNT)?
+        .ok_or_else(|| PipeError::BadRequest("no password is stored for the account".to_owned()))?;
+    let mut failures = Vec::new();
+    if let Err(error) = processes::kill_account_processes(&sid) {
+        failures.push(format!("processes: {error}"));
+    }
+    if let Err(error) = tasks::remove_account_tasks(&sid) {
+        failures.push(format!("scheduled tasks: {error}"));
+    }
+    if let Err(error) = autostart::clear_for_account(account::SANDBOX_ACCOUNT, &password, &sid_text)
+    {
+        failures.push(format!("autostart entries: {error}"));
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(PipeError::Api {
+            context: "session cleanup",
+            message: failures.join("; "),
+        })
+    }
 }
 
 /// Why a pipe operation failed.
@@ -80,6 +234,17 @@ pub fn parse_request(line: &str) -> Result<Request, PipeError> {
         return Err(PipeError::BadRequest(
             "the request has a control character".to_owned(),
         ));
+    }
+    if let Some(rest) = line.strip_prefix("SESSION START ") {
+        let host_pid = rest.parse::<u32>().map_err(|_| {
+            PipeError::BadRequest("SESSION START needs the host's process id".to_owned())
+        })?;
+        return Ok(Request::SessionStart { host_pid });
+    }
+    match line {
+        "SESSION END" => return Ok(Request::SessionEnd),
+        "PASSWORD" => return Ok(Request::Password),
+        _ => {}
     }
     let (word, rest) = line
         .split_once(' ')
@@ -147,8 +312,14 @@ fn plain(path: &Path) -> PathBuf {
 /// A grant is recorded before it is applied, so a crash in between is repaired at the
 /// next service start. A revoke resets the ownership of files the sandbox created, and
 /// then drops the record.
-pub fn handle(request: Request, log: &GrantLog, owner_sid: &str) -> String {
+pub fn handle(request: Request, log: &GrantLog, owner_sid: &str, session: &mut Session) -> String {
+    if matches!(request, Request::Password) {
+        return password_reply();
+    }
     let result = match &request {
+        Request::Password => Ok(()),
+        Request::SessionStart { host_pid } => session.start(*host_pid, log, owner_sid),
+        Request::SessionEnd => session.end(),
         Request::Grant(folder) => log
             .record(folder)
             .map_err(|e| PipeError::Api {
@@ -163,6 +334,15 @@ pub fn handle(request: Request, log: &GrantLog, owner_sid: &str) -> String {
     match result {
         Ok(()) => "OK".to_owned(),
         Err(error) => format!("ERR {}", one_line(&error.to_string())),
+    }
+}
+
+/// The reply to `PASSWORD`: `PASSWORD <secret>`, or `ERR <reason>` without the secret.
+fn password_reply() -> String {
+    match account::stored_password(account::SANDBOX_ACCOUNT) {
+        Ok(Some(secret)) => format!("{PASSWORD_REPLY}{secret}"),
+        Ok(None) => "ERR no password is stored for the sandbox account".to_owned(),
+        Err(_) => "ERR the stored password could not be read".to_owned(),
     }
 }
 
@@ -232,7 +412,11 @@ fn one_line(text: &str) -> String {
 ///
 /// # Errors
 /// Fails when the pipe cannot be created or the client cannot be served.
-pub fn serve_one(owner_sid: &str, log: &GrantLog) -> Result<String, PipeError> {
+pub fn serve_one(
+    owner_sid: &str,
+    log: &GrantLog,
+    session: &mut Session,
+) -> Result<String, PipeError> {
     let pipe = create_pipe(owner_sid)?;
     // SAFETY: `pipe` is a valid server handle. ConnectNamedPipe waits for one client.
     let connected = unsafe { ConnectNamedPipe(pipe.0, None) };
@@ -246,7 +430,7 @@ pub fn serve_one(owner_sid: &str, log: &GrantLog) -> Result<String, PipeError> {
     }
     let line = read_line(pipe.0)?;
     let reply = match parse_request(&line) {
-        Ok(request) => handle(request, log, owner_sid),
+        Ok(request) => handle(request, log, owner_sid, session),
         Err(error) => format!("ERR {}", one_line(&error.to_string())),
     };
     write_all(pipe.0, format!("{reply}\n").as_bytes())?;
@@ -264,22 +448,42 @@ pub fn serve_one(owner_sid: &str, log: &GrantLog) -> Result<String, PipeError> {
 /// Fails when the pipe cannot be opened or the reply cannot be read.
 pub fn send(request_line: &str) -> Result<String, PipeError> {
     let name = wide(PIPE_NAME);
-    // SAFETY: the name buffer lives until CreateFileW returns.
-    let client = unsafe {
-        CreateFileW(
-            PCWSTR(name.as_ptr()),
-            GENERIC_READ.0 | GENERIC_WRITE.0,
-            FILE_SHARE_NONE,
-            None,
-            OPEN_EXISTING,
-            FILE_ATTRIBUTE_NORMAL,
-            None,
-        )
-    }
-    .map_err(|e| PipeError::Api {
-        context: "CreateFileW (pipe)",
-        message: e.to_string(),
-    })?;
+    // The service answers one request per pipe instance and then makes a new one, so a
+    // client that arrives in between finds no pipe (file not found) or a busy one. Both
+    // are waited out for a few seconds; any other error, or a service that is not there,
+    // is reported at the end of the wait.
+    let deadline = std::time::Instant::now() + SEND_WAIT;
+    let client = loop {
+        // SAFETY: the name buffer lives until CreateFileW returns.
+        let opened = unsafe {
+            CreateFileW(
+                PCWSTR(name.as_ptr()),
+                GENERIC_READ.0 | GENERIC_WRITE.0,
+                FILE_SHARE_NONE,
+                None,
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL,
+                None,
+            )
+        };
+        match opened {
+            Ok(handle) => break handle,
+            Err(error)
+                if matches!(
+                    error.code().0 as u32 & 0xFFFF,
+                    ERROR_FILE_NOT_FOUND_CODE | ERROR_PIPE_BUSY_CODE
+                ) && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(SEND_STEP);
+            }
+            Err(error) => {
+                return Err(PipeError::Api {
+                    context: "CreateFileW (pipe)",
+                    message: error.to_string(),
+                });
+            }
+        }
+    };
     let client = Handle(client);
     write_all(client.0, format!("{request_line}\n").as_bytes())?;
     read_line(client.0)
@@ -379,4 +583,22 @@ fn write_all(handle: HANDLE, bytes: &[u8]) -> Result<(), PipeError> {
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Whether a process is still running. An id of zero, or one that cannot be opened, is not.
+fn host_is_running(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    // SAFETY: the handle is opened to read the exit code, and closed below.
+    let Ok(handle) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }) else {
+        return false;
+    };
+    let mut code = 0u32;
+    // SAFETY: code receives the exit code of the open process.
+    let known = unsafe { GetExitCodeProcess(handle, &mut code) }.is_ok();
+    // SAFETY: the handle came from OpenProcess and is closed once.
+    let _ = unsafe { CloseHandle(handle) };
+    // STILL_ACTIVE: the code a process reports while it has not exited.
+    known && code == 259
 }
