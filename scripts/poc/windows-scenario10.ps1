@@ -81,12 +81,13 @@ try {
     $action = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument $taskCmd
     $principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType S4U
     $trigger = New-ScheduledTaskTrigger -Once -At ((Get-Date).AddYears(1))
-    Register-ScheduledTask -TaskName $task -Action $action -Principal $principal -Trigger $trigger -Force | Out-Null
-    Start-ScheduledTask -TaskName $task
+    Register-ScheduledTask -TaskName $task -Action $action -Principal $principal -Trigger $trigger -Force -ErrorAction Stop | Out-Null
+    $lines += 'S3 scheduled task: registered'
+    Start-ScheduledTask -TaskName $task -ErrorAction Stop
     Start-Sleep -Seconds 30
-    $info = Get-ScheduledTaskInfo -TaskName $task
+    $info = Get-ScheduledTaskInfo -TaskName $task -ErrorAction Stop
     $taskResult = if (Test-Path $taskOut) { (Get-Content $taskOut -Raw).Trim() } else { 'no output file' }
-    $lines += "S3 scheduled task: registered and ran, last result $($info.LastTaskResult), task said: $taskResult"
+    $lines += "S3 scheduled task: last result $($info.LastTaskResult) (blank or 267011 means it never ran), task said: $taskResult"
 } catch {
     $lines += "S3 scheduled task: refused: $($_.Exception.Message)"
 }
