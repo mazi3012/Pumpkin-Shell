@@ -12,7 +12,7 @@ mod common;
 use std::mem::size_of;
 use std::path::{Path, PathBuf};
 
-use ::windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_TIMEOUT};
+use ::windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use ::windows::Win32::System::Threading::{
     CREATE_PROCESS_LOGON_FLAGS, CreateProcessWithLogonW, PROCESS_CREATION_FLAGS,
     PROCESS_INFORMATION, STARTUPINFOW, WaitForSingleObject,
@@ -138,8 +138,14 @@ fn the_copy_runs_as_the_sandbox_account_and_never_overwrites() {
     let sid = account::lookup_account_sid(SANDBOX_ACCOUNT)
         .unwrap_or_else(|e| panic!("look up {SANDBOX_ACCOUNT}: {e}"))
         .unwrap_or_else(|| panic!("account {SANDBOX_ACCOUNT} does not exist"));
-    let ended = kill_account_processes(&sid).unwrap_or_else(|e| panic!("end the copy: {e}"));
-    assert!(ended >= 1, "the sandbox copy must be ended, got {ended}");
+    kill_account_processes(&sid).unwrap_or_else(|e| panic!("end the copy: {e}"));
+    // The copy must be gone. It may have exited on its own just before the kill, which is fine.
+    // SAFETY: the handle is open until closed below.
+    let exited = unsafe { WaitForSingleObject(process, 5_000) };
+    assert_eq!(
+        exited, WAIT_OBJECT_0,
+        "the sandbox copy must have ended after kill_account_processes"
+    );
     // SAFETY: closes the process handle once.
     let _ = unsafe { CloseHandle(process) };
 }

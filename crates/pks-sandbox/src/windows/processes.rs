@@ -11,6 +11,7 @@ use std::mem::size_of;
 
 use ::windows::Win32::Foundation::{
     CloseHandle, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES, HANDLE,
+    STILL_ACTIVE,
 };
 use ::windows::Win32::Security::{
     EqualSid, GetTokenInformation, PSID, TOKEN_QUERY, TOKEN_USER, TokenUser,
@@ -19,8 +20,8 @@ use ::windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use ::windows::Win32::System::Threading::{
-    OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
-    TerminateProcess,
+    GetExitCodeProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_TERMINATE, TerminateProcess,
 };
 
 /// Exit code given to every process this module ends.
@@ -148,12 +149,20 @@ fn end_if_owned(pid: u32, account_sid: &[u8]) -> Result<bool, ProcessError> {
     let result = match owned {
         Ok(true) => {
             // SAFETY: `process` is a valid handle with PROCESS_TERMINATE access.
-            unsafe { TerminateProcess(process, KILLED_EXIT_CODE) }
-                .map(|()| true)
-                .map_err(|error| ProcessError::Api {
+            match unsafe { TerminateProcess(process, KILLED_EXIT_CODE) } {
+                Ok(()) => Ok(true),
+                // Windows answers "access denied" to a process that is already exiting.
+                // It has ended on its own, so it is not an error.
+                Err(error)
+                    if error.code() == ERROR_ACCESS_DENIED.to_hresult() && has_exited(process) =>
+                {
+                    Ok(false)
+                }
+                Err(error) => Err(ProcessError::Api {
                     context: "TerminateProcess",
                     message: format!("pid {pid}: {error}"),
-                })
+                }),
+            }
         }
         Ok(false) => Ok(false),
         Err(error) => Err(error),
@@ -161,6 +170,18 @@ fn end_if_owned(pid: u32, account_sid: &[u8]) -> Result<bool, ProcessError> {
     // SAFETY: the process handle came from OpenProcess and is closed once.
     let _ = unsafe { CloseHandle(process) };
     result
+}
+
+/// Whether the process has already exited. Reads the exit code, which needs only the
+/// query right the handle already has.
+fn has_exited(process: HANDLE) -> bool {
+    let mut code = 0u32;
+    // SAFETY: `process` is open with PROCESS_QUERY_LIMITED_INFORMATION, and `code` is a valid u32.
+    match unsafe { GetExitCodeProcess(process, &mut code) } {
+        // STILL_ACTIVE (0x103) is the exit code of a process that is still running.
+        Ok(()) => code != STILL_ACTIVE.0 as u32,
+        Err(_) => false,
+    }
 }
 
 /// Whether the process's primary token belongs to `account_sid`.
