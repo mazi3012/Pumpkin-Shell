@@ -1,0 +1,152 @@
+﻿diff --git a/crates/pks-sandbox/src/windows/network.rs b/crates/pks-sandbox/src/windows/network.rs
+index 534f0a2..46eae0e 100644
+--- a/crates/pks-sandbox/src/windows/network.rs
++++ b/crates/pks-sandbox/src/windows/network.rs
+@@ -8,6 +8,12 @@
+ //!
+ //! The permit has a higher weight than the block, so it wins for loopback. Other
+ //! machines and IPv6 stay blocked. The proxy and the mirror listen on loopback.
++//!
++//! The loopback permit alone lets the sandbox reach any service the user runs on
++//! 127.0.0.1. The accept-layer filters (the listener's side) close that: a connection
++//! from the sandbox account is refused when the listener belongs to another account,
++//! except the proxy and the mirror ports. A listener that belongs to the sandbox
++//! account is still reachable, and so is any listener from the user's own account.
+ //! The filters belong to a dynamic WFP session. They are removed when the engine
+ //! closes, and also when the process holding the engine dies, so a crashed service
+ //! cannot leave the account blocked or unblocked for good.
+@@ -17,14 +23,15 @@ use std::ptr;
+ use ::windows::Win32::Foundation::{HANDLE, HLOCAL, LocalFree};
+ use ::windows::Win32::NetworkManagement::WindowsFilteringPlatform::{
+     FWP_ACTION_BLOCK, FWP_ACTION_PERMIT, FWP_ACTION_TYPE, FWP_BYTE_BLOB, FWP_CONDITION_VALUE0,
+-    FWP_CONDITION_VALUE0_0, FWP_MATCH_EQUAL, FWP_SECURITY_DESCRIPTOR_TYPE, FWP_UINT8,
++    FWP_CONDITION_VALUE0_0, FWP_MATCH_EQUAL, FWP_SECURITY_DESCRIPTOR_TYPE, FWP_UINT8, FWP_UINT16,
+     FWP_V4_ADDR_AND_MASK, FWP_V4_ADDR_MASK, FWP_VALUE0, FWP_VALUE0_0, FWPM_ACTION0, FWPM_ACTION0_0,
+-    FWPM_CONDITION_ALE_USER_ID, FWPM_CONDITION_IP_PROTOCOL, FWPM_CONDITION_IP_REMOTE_ADDRESS,
+-    FWPM_DISPLAY_DATA0, FWPM_FILTER_CONDITION0, FWPM_FILTER0, FWPM_LAYER_ALE_AUTH_CONNECT_V4,
+-    FWPM_LAYER_ALE_AUTH_CONNECT_V6, FWPM_LAYER_ALE_RESOURCE_ASSIGNMENT_V4,
+-    FWPM_LAYER_ALE_RESOURCE_ASSIGNMENT_V6, FWPM_PROVIDER0, FWPM_SESSION_FLAG_DYNAMIC,
+-    FWPM_SESSION0, FWPM_SUBLAYER0, FwpmEngineClose0, FwpmEngineOpen0, FwpmFilterAdd0,
+-    FwpmProviderAdd0, FwpmSubLayerAdd0,
++    FWPM_CONDITION_ALE_REMOTE_USER_ID, FWPM_CONDITION_ALE_USER_ID, FWPM_CONDITION_IP_LOCAL_PORT,
++    FWPM_CONDITION_IP_PROTOCOL, FWPM_CONDITION_IP_REMOTE_ADDRESS, FWPM_DISPLAY_DATA0,
++    FWPM_FILTER_CONDITION0, FWPM_FILTER0, FWPM_LAYER_ALE_AUTH_CONNECT_V4,
++    FWPM_LAYER_ALE_AUTH_CONNECT_V6, FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4,
++    FWPM_LAYER_ALE_RESOURCE_ASSIGNMENT_V4, FWPM_LAYER_ALE_RESOURCE_ASSIGNMENT_V6, FWPM_PROVIDER0,
++    FWPM_SESSION_FLAG_DYNAMIC, FWPM_SESSION0, FWPM_SUBLAYER0, FwpmEngineClose0, FwpmEngineOpen0,
++    FwpmFilterAdd0, FwpmProviderAdd0, FwpmSubLayerAdd0,
+ };
+ use ::windows::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
+ use ::windows::Win32::Security::{GetSecurityDescriptorLength, PSECURITY_DESCRIPTOR};
+@@ -198,12 +205,62 @@ pub fn install(engine: &Engine, sandbox_sid: &str) -> Result<(), NetworkError> {
+             conditions: vec![user_condition(&descriptor), protocol_condition(IPPROTO_UDP)],
+         });
+     }
++    // Accept layer (the listener's side). The connect layer cannot tell which account owns
++    // the listening port, so the check is made when the connection is accepted. The
++    // permits (a listener that belongs to the sandbox account, and the proxy and mirror
++    // ports) have a higher weight than the block for connections from the sandbox account.
++    // TEMPORARY EXPERIMENT SWITCH (remove before commit).
++    if std::env::var_os("PKS_NET_VARIANT").as_deref() != Some(std::ffi::OsStr::new("noown")) {
++        filters.push(FilterSpec {
++            layer: FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4,
++            action: FWP_ACTION_PERMIT,
++            weight: WEIGHT_PERMIT,
++            conditions: vec![user_condition(&descriptor), protocol_condition(IPPROTO_TCP)],
++        });
++    }
++    for port in [PROXY_PORT, MIRROR_PORT] {
++        filters.push(FilterSpec {
++            layer: FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4,
++            action: FWP_ACTION_PERMIT,
++            weight: WEIGHT_PERMIT,
++            conditions: vec![protocol_condition(IPPROTO_TCP), local_port_condition(port)],
++        });
++    }
++    filters.push(FilterSpec {
++        layer: FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4,
++        action: FWP_ACTION_BLOCK,
++        weight: WEIGHT_BLOCK,
++        conditions: vec![
++            remote_user_condition(&descriptor),
++            protocol_condition(IPPROTO_TCP),
++        ],
++    });
+     for spec in &mut filters {
+         add_filter(engine, ptr::from_mut(&mut provider_key), spec)?;
+     }
+     Ok(())
+ }
+ 
++/// The condition that matches the account on the far end of a connection (the client).
++fn remote_user_condition(descriptor: &AccountDescriptor) -> FWPM_FILTER_CONDITION0 {
++    FWPM_FILTER_CONDITION0 {
++        fieldKey: FWPM_CONDITION_ALE_REMOTE_USER_ID,
++        ..user_condition(descriptor)
++    }
++}
++
++/// The condition that matches a local TCP port (the listening port, on the accept layer).
++fn local_port_condition(port: u16) -> FWPM_FILTER_CONDITION0 {
++    FWPM_FILTER_CONDITION0 {
++        fieldKey: FWPM_CONDITION_IP_LOCAL_PORT,
++        matchType: FWP_MATCH_EQUAL,
++        conditionValue: FWP_CONDITION_VALUE0 {
++            r#type: FWP_UINT16,
++            Anonymous: FWP_CONDITION_VALUE0_0 { uint16: port },
++        },
++    }
++}
++
+ /// One filter to add: a layer, an action, a weight, and the conditions that must all match.
+ struct FilterSpec {
+     layer: GUID,
+diff --git a/crates/pks-sandbox/tests/windows_network.rs b/crates/pks-sandbox/tests/windows_network.rs
+index c6421dd..5409603 100644
+--- a/crates/pks-sandbox/tests/windows_network.rs
++++ b/crates/pks-sandbox/tests/windows_network.rs
+@@ -26,6 +26,8 @@ use pks_sandbox::windows::network::{self, Engine, MIRROR_PORT, PROXY_PORT};
+ 
+ /// A loopback port nothing else uses. It stands for "every other port".
+ const OTHER_PORT: u16 = 3131;
++/// A listener that the sandbox account owns (it is made while impersonating the account).
++const SANDBOX_PORT: u16 = 3132;
+ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+ 
+ fn wide(text: &str) -> Vec<u16> {
+@@ -114,7 +116,7 @@ fn udp_send(address: SocketAddr) -> std::io::Result<usize> {
+ }
+ 
+ #[test]
+-fn the_sandbox_reaches_ipv4_loopback_tcp_but_no_other_destination() {
++fn the_sandbox_reaches_its_own_and_the_proxy_loopback_listeners_but_not_another_accounts() {
+     let _sandbox = common::SandboxAccount::ensure();
+     require_administrator();
+     let sid = sid_of_account(SANDBOX_ACCOUNT);
+@@ -159,10 +161,24 @@ fn the_sandbox_reaches_ipv4_loopback_tcp_but_no_other_destination() {
+         as_sandbox(|| tcp(mirror).is_ok()),
+         "the sandbox must reach the mirror port {mirror}"
+     );
++    // The accept layer refuses a connection to a listener that another account owns.
+     assert!(
+-        as_sandbox(|| tcp(other).is_ok()),
+-        "the sandbox must reach IPv4 loopback port {other} (documented exception, PRD section 11)"
++        as_sandbox(|| tcp(other).is_err()),
++        "the sandbox must not reach {other}: the listener belongs to another account"
++    );
++    // A listener that the sandbox owns is still reachable from the sandbox.
++    let own_address = SocketAddr::new(Ipv4Addr::LOCALHOST.into(), SANDBOX_PORT);
++    let own_listener = as_sandbox(|| listen(&format!("127.0.0.1:{SANDBOX_PORT}")));
++    assert!(
++        as_sandbox(|| tcp(own_address).is_ok()),
++        "the sandbox must reach its own listener {own_address}"
++    );
++    // The owner's own browser still reaches the sandbox's listener (the rule is for the sandbox only).
++    assert!(
++        tcp(own_address).is_ok(),
++        "the owner must still reach the sandbox listener {own_address}"
+     );
++    drop(own_listener);
+     assert!(
+         as_sandbox(|| tcp(other_v6).is_err()),
+         "the sandbox must not reach {other_v6} over IPv6"

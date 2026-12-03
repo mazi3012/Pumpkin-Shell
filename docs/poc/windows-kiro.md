@@ -156,3 +156,15 @@ Doctor FAIL check (step 16c.5, 2026-12-04): with the service stopped, `doctor` p
 Elevated tests, 2026-12-04, all pass: `windows_tasks`, `windows_autostart`, `windows_processes`.
 
 Not done: the live chat check on a fresh session (step 16c.4) needs a sign-in in the Kiro window. The loopback rule decision (step 16c.6) needs the user.
+
+## Phase 16c step 16c.6: narrow loopback rule, accept-layer experiment (2026-12-04)
+
+Goal: stop the sandbox from connecting to a listener that another account owns on 127.0.0.1, while keeping the proxy (3129), the mirror (3130) and listeners the sandbox owns.
+
+What was tried (patch saved as `docs/poc/windows-loopback-accept-experiment.diff`):
+- Filters on `FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4`: a permit for connections where the listener belongs to the sandbox account; permits for local ports 3129 and 3130; and a block where the remote user (the client) is the sandbox account. The permits weigh more than the block.
+- Test: `windows_network`, run elevated, with a listener owned by the test process on 127.0.0.1:3131 and a listener owned by the sandbox account.
+
+Result: the sandbox still reached 127.0.0.1:3131. This happened with the sandbox-owned permit in place, and again with it removed. So the block did not match the connection. The likely causes, not yet confirmed: the remote-user condition is not filled in for loopback connections, or this WFP layer does not evaluate these connections as assumed.
+
+Decision for now: the experiment is reverted. The committed code keeps the wide loopback permit (PRD section 11). The narrow rule is still open. Next step if we keep trying: capture WFP events (`netsh wfp capture`) to see which layers evaluate a sandbox connection to a user listener.
