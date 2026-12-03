@@ -1,7 +1,7 @@
 ---
 inclusion: auto
 name: windows
-description: "Windows sandbox backend for Pumpkin-Shell (PRD section 6.2, Phase 16b). Built on branch phase-16b-windows-kiro, not released. Activates when Windows-specific configurations are referenced."
+description: "Windows sandbox backend for Pumpkin-Shell (PRD section 6.2, Phase 16b). Merged to main in PR #46, not released. Activates when Windows-specific configurations are referenced."
 ---
 
 Source of truth: PRD section 6.2 (#[[file:docs/PRD.md]]). If this file and the PRD disagree, the PRD wins.

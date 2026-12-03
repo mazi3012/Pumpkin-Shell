@@ -9,7 +9,7 @@
   sandbox yet, and it is not signed with an Authenticode certificate, so Windows
   shows a SmartScreen warning. The README says so.
 
-- Windows sandbox, on branch `phase-16b-windows-kiro` (not released): `pumpkin-shell kiro`
+- Windows sandbox, on `main` (PR #46, not released): `pumpkin-shell kiro`
   runs Kiro as the separate local account `pks-sandbox`, with its own settings folder
   (updates off), network filters that allow only loopback TCP, and a session cleanup on
   window close. `windows install` sets up the account, the service and the Kiro copy in
