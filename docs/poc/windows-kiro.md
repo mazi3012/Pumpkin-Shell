@@ -176,3 +176,15 @@ WFP audit events (Filtering Platform Connection, 5156) showed that a sandbox con
 Decision: stop the narrow rule for now and keep the wide loopback permit. The code is reverted.
 
 Open note for later, if the narrow rule is reopened: dump the live filters with `netsh wfp show filters` while the test runs, to see the exact conditions and which filter decides each connection. Then compare with the audit event filter IDs (`Filter Run-Time ID`).
+
+## Phase 16c: scheduled-task probe and WFP filter dump (2026-12-04, second round)
+
+**Scheduled task run as the sandbox account.** An administrator registered a task for `LAPTOP-DPN0PHP4\pks-sandbox` with the stored password (the password came from the service pipe, never printed). Registration worked. Task Scheduler reported the logon mode `Interactive/Background`, and the task never ran (last result 267011, no output file). So the network block for a task that runs is still untested: the account is not logged on interactively, so the task does not start.
+
+Cleanup of such a task works. The task was still registered when the Kiro window closed. At session end the task was removed, and the signed log has `WIN-PERSIST` for `scheduled task PKS-Task-Probe` (session `0a38b760cba57f204300bc402c27657f`).
+
+Unexplained: the first probe task (earlier the same day) disappeared before the session end, and no record of its removal was found.
+
+**WFP filter dump during the accept-layer test.** The filters are installed (three accept-layer permits and one accept-layer block, all named `Pumpkin-Shell sandbox filter`). The sandbox connection to the user's listener on 127.0.0.1:3131 was still permitted. Audit event IDs (5156, `Filter Run-Time ID` 1418971) do not match any `filterId` in the dump, and no clear-action permit appears on the accept layer. The filter that decides this connection is not identified yet. Sublayer data in the dump was not parsed.
+
+Decision: stop here, as agreed. The wide loopback permit stays. The narrow rule is parked. If reopened, first map the audit run-time IDs to filter IDs, for example with `netsh wfp capture`, and parse the sublayer weights from the dump.
