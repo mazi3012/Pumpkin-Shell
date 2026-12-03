@@ -84,6 +84,16 @@ fn requests_that_are_not_allowed_are_refused() {
     );
 }
 
+/// The pipe has one fixed name and one instance, so tests that run a real server take
+/// this lock. The service itself answers one request at a time.
+static PIPE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn lock_pipe() -> std::sync::MutexGuard<'static, ()> {
+    PIPE_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Removes a test folder when the test ends, even after a failed assertion.
 struct Scratch(PathBuf);
 
@@ -106,6 +116,7 @@ fn require_administrator() {
 
 #[test]
 fn a_grant_and_a_revoke_travel_through_the_pipe_and_change_the_access_list() {
+    let _pipe = lock_pipe();
     let _sandbox = common::SandboxAccount::ensure();
     require_administrator();
     let folder = temp_folder();
@@ -231,5 +242,61 @@ fn a_session_installs_its_filters_once_and_ends_them() {
     assert_eq!(
         pipe::handle(Request::SessionEnd, &log, &owner, &mut session),
         "OK"
+    );
+}
+
+#[test]
+fn the_password_request_is_parsed() {
+    assert!(matches!(
+        pipe::parse_request("PASSWORD"),
+        Ok(Request::Password)
+    ));
+}
+
+#[test]
+fn the_password_travels_through_the_pipe_and_never_prints() {
+    let _pipe = lock_pipe();
+    let _sandbox = common::SandboxAccount::ensure();
+    require_administrator();
+    let stored = match account::stored_password(SANDBOX_ACCOUNT) {
+        Ok(Some(value)) => value,
+        Ok(None) => panic!("no password is stored for {SANDBOX_ACCOUNT}"),
+        Err(error) => panic!("read the stored password: {error}"),
+    };
+    let owner_sid = match account::current_user_sid() {
+        Ok(text) => text,
+        Err(error) => panic!("read the owner SID: {error}"),
+    };
+    let log = GrantLog::new(log_file());
+    let server =
+        std::thread::spawn(move || pipe::serve_one(&owner_sid, &log, &mut pipe::Session::new()));
+    // The client side: wait for the pipe, then ask for the password.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let received = loop {
+        match pipe::fetch_password() {
+            Ok(secret) => break secret,
+            Err(error) => {
+                assert!(
+                    Instant::now() < deadline,
+                    "the pipe did not answer: {error}"
+                );
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    };
+    let served = join(server);
+    assert!(
+        served.is_ok(),
+        "the server should serve the request: {served:?}"
+    );
+    assert_eq!(
+        received.expose(),
+        stored,
+        "the password must arrive unchanged"
+    );
+    let shown = format!("{received:?}");
+    assert!(
+        !shown.contains(&stored),
+        "the password must never appear in Debug output"
     );
 }

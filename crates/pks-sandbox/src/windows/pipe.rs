@@ -54,6 +54,53 @@ pub enum Request {
     SessionStart,
     /// Remove the network filters of the session.
     SessionEnd,
+    /// Give the sandbox account's password to the caller. The pipe is open only to SYSTEM,
+    /// Administrators and the installing account, so the sandbox account cannot ask.
+    Password,
+}
+
+/// A password received from the service. The bytes are cleared when it is dropped, it
+/// never appears in `Debug` output, and no error message contains it. Clearing is best
+/// effort: the standard library may have copied the bytes before they reached here.
+pub struct Secret(Vec<u8>);
+
+impl Secret {
+    /// The password as text. Empty if the bytes are not UTF-8, which the service never sends.
+    #[must_use]
+    pub fn expose(&self) -> &str {
+        std::str::from_utf8(&self.0).unwrap_or("")
+    }
+}
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secret(..)")
+    }
+}
+
+impl Drop for Secret {
+    fn drop(&mut self) {
+        self.0.fill(0);
+    }
+}
+
+/// Reply prefix of a password reply. A password reply is `PASSWORD <secret>`.
+const PASSWORD_REPLY: &str = "PASSWORD ";
+
+/// Asks the service for the sandbox account's password.
+///
+/// # Errors
+/// Fails when the service cannot be reached or refuses (the reply is then `ERR ...`).
+pub fn fetch_password() -> Result<Secret, PipeError> {
+    let reply = send("PASSWORD")?;
+    let secret = reply
+        .strip_prefix(PASSWORD_REPLY)
+        .map(|text| Secret(text.as_bytes().to_vec()));
+    // The reply text held the password. Clear it before checking the result.
+    let mut bytes = reply.into_bytes();
+    bytes.fill(0);
+    secret
+        .ok_or_else(|| PipeError::BadRequest("the service refused to give the password".to_owned()))
 }
 
 /// The network filters of the running session. The WFP engine holds them, and closing
@@ -131,6 +178,7 @@ pub fn parse_request(line: &str) -> Result<Request, PipeError> {
     match line {
         "SESSION START" => return Ok(Request::SessionStart),
         "SESSION END" => return Ok(Request::SessionEnd),
+        "PASSWORD" => return Ok(Request::Password),
         _ => {}
     }
     let (word, rest) = line
@@ -200,7 +248,11 @@ fn plain(path: &Path) -> PathBuf {
 /// next service start. A revoke resets the ownership of files the sandbox created, and
 /// then drops the record.
 pub fn handle(request: Request, log: &GrantLog, owner_sid: &str, session: &mut Session) -> String {
+    if matches!(request, Request::Password) {
+        return password_reply();
+    }
     let result = match &request {
+        Request::Password => Ok(()),
         Request::SessionStart => session.start(),
         Request::SessionEnd => {
             session.end();
@@ -220,6 +272,15 @@ pub fn handle(request: Request, log: &GrantLog, owner_sid: &str, session: &mut S
     match result {
         Ok(()) => "OK".to_owned(),
         Err(error) => format!("ERR {}", one_line(&error.to_string())),
+    }
+}
+
+/// The reply to `PASSWORD`: `PASSWORD <secret>`, or `ERR <reason>` without the secret.
+fn password_reply() -> String {
+    match account::stored_password(account::SANDBOX_ACCOUNT) {
+        Ok(Some(secret)) => format!("{PASSWORD_REPLY}{secret}"),
+        Ok(None) => "ERR no password is stored for the sandbox account".to_owned(),
+        Err(_) => "ERR the stored password could not be read".to_owned(),
     }
 }
 
