@@ -1,22 +1,20 @@
-//! The host side of the Windows brokers (PRD §6.2, Phase 17a.1c). The sandbox asks over the
-//! broker pipe, the user answers in the terminal that runs `kiro`, and an allowed link
-//! opens in the user's browser.
+//! The host side of the Windows brokers (PRD §6.2, Phase 17a.1c-e). The sandbox asks over the
+//! broker pipe, the user answers in a Windows dialog (Yes or No, No by default), and an
+//! allowed link opens in the user's browser.
 //!
 //! Only links can be opened for now. Copying a link and approving a `git push` come later
 //! (17a.3). Until then both are refused on Windows, and the reply says so.
 //!
-//! The question waits until it is answered. There is no timeout yet (see PHASES 17a notes).
+//! The dialog waits until it is answered. There is no timeout yet (see PHASES 17a notes).
 
-use std::io::{self, BufRead, Write};
 use std::process::Command;
 
 use pks_sandbox::broker::{Decision, Handler, Request};
 
-/// Whether an answer allows. Only `y` or `yes` (any case, spaces ignored) allows. Anything
-/// else denies, including an empty line.
+/// The request line for opening a link. The host checks it again.
 #[must_use]
-pub fn is_yes(answer: &str) -> bool {
-    matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+pub fn open_line(url: &str) -> String {
+    format!("open\t{url}")
 }
 
 /// The command that opens `url` in the user's default browser. The URL is one argument of
@@ -26,12 +24,6 @@ pub fn open_command(url: &str) -> Command {
     let mut command = Command::new("rundll32.exe");
     command.arg("url.dll,FileProtocolHandler").arg(url);
     command
-}
-
-/// The request line for opening a link. The host checks it again.
-#[must_use]
-pub fn open_line(url: &str) -> String {
-    format!("open\t{url}")
 }
 
 /// The sandbox side: what the sandbox's link handler runs (`pumpkin-shell broker-open URL`).
@@ -53,27 +45,17 @@ pub fn sandbox_open(url: &str) -> std::process::ExitCode {
     }
 }
 
-/// Asks the question on the terminal and reads the answer. End of input denies.
-fn ask(question: &str) -> bool {
-    eprint!("{question}");
-    let _ = io::stderr().flush();
-    let mut answer = String::new();
-    match io::stdin().lock().read_line(&mut answer) {
-        Ok(0) | Err(_) => false,
-        Ok(_) => is_yes(&answer),
-    }
-}
-
-/// The host's answers, on the terminal that runs `kiro`.
+/// The host's answers. Each question is a Windows dialog.
 pub struct ConsoleHost;
 
 impl Handler for ConsoleHost {
     fn approve(&self, request: &Request) -> Decision {
         match request {
             Request::Open { url } => {
-                if ask(&format!(
-                    "\nThe sandboxed IDE asks to open this link in your browser:\n  {url}\nAllow? [y/N] "
-                )) {
+                let question = format!(
+                    "The sandboxed IDE asks to open this link in your browser:\n\n{url}\n\nAllow?"
+                );
+                if pks_sandbox::windows::broker::ask_allow(&question) {
                     Decision::Allow
                 } else {
                     Decision::Deny
@@ -113,13 +95,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_yes_allows() {
-        for yes in ["y", "Y", "yes", " YES \n", "Yes"] {
-            assert!(is_yes(yes), "{yes:?} should allow");
-        }
-        for no in ["", "n", "no", "yess", "y es", "\n", "sure"] {
-            assert!(!is_yes(no), "{no:?} should deny");
-        }
+    fn the_open_request_is_one_tab_separated_line() {
+        assert_eq!(
+            open_line("https://a.example/x"),
+            "open\thttps://a.example/x"
+        );
     }
 
     #[test]
@@ -134,14 +114,6 @@ mod tests {
         assert_eq!(
             args,
             vec!["url.dll,FileProtocolHandler".to_owned(), url.to_owned()]
-        );
-    }
-
-    #[test]
-    fn the_open_request_is_one_tab_separated_line() {
-        assert_eq!(
-            open_line("https://a.example/x"),
-            "open\thttps://a.example/x"
         );
     }
 

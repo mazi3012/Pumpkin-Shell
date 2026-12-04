@@ -24,9 +24,32 @@ use ::windows::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE,
     PIPE_WAIT,
 };
+use ::windows::Win32::UI::WindowsAndMessaging::{
+    IDYES, MB_DEFBUTTON2, MB_ICONQUESTION, MB_TOPMOST, MB_YESNO, MessageBoxW,
+};
 use ::windows::core::PCWSTR;
 
 use crate::broker::{Handler, respond};
+
+/// Asks the user with a Windows dialog (Yes or No). The default button is No, so a dialog
+/// that is closed or ignored means no. Returns true only for Yes. The dialog waits until the
+/// user answers, so a broker request waits with it.
+#[must_use]
+pub fn ask_allow(question: &str) -> bool {
+    let body = wide(question);
+    let title = wide("Pumpkin-Shell");
+    // SAFETY: both buffers live for the call. No owner window is given, so the dialog is
+    // the host's own.
+    let answer = unsafe {
+        MessageBoxW(
+            None,
+            PCWSTR(body.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_TOPMOST,
+        )
+    };
+    answer == IDYES
+}
 
 /// Longest request or reply line. Longer lines are refused, as on Linux.
 const LINE_MAX: usize = 4096;
