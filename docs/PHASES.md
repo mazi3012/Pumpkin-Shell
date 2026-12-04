@@ -550,6 +550,8 @@ Steps. Each step ends with its test. A step is not done until its test passes.
 - The host asks on the terminal (as on Linux) and opens the link with `ShellExecuteW` as the user, only on "allow". Decisions go to the session log.
 Test: unit tests for the protocol (shared with Linux, `broker::parse`); elevated test for the pipe ACL; live: the Kiro sign-in link opens in the user's browser after the answer.
 
+**Notes kept (17a):** (1) 17a.1b: a live refusal test for a second local account is still open (the access list is checked as text only). (2) 17a.1c: a request waits until the user answers in the terminal (no timeout yet). (3) Copy-link and git push are not on Windows yet (17a.3). (4) The scheduled-task run (scenario 10) and the narrow loopback rule are parked, not part of 17a.
+
 17a.2 **Callback check.** After 17a.1, sign in. The browser redirects to `localhost:3128`, and the sandboxed Kiro receives it. Test: sign-in completes; Kiro shows the account; no relay process is used. Record in `docs/poc/windows-kiro.md`.
 
 17a.3 **git push approval.** The sandbox's `git` is a wrapper (a copy of `pumpkin-shell.exe` named `git.exe` in a folder placed first on the sandbox PATH). It asks the host to push. The host shows the remote and branch, and pushes with the user's git on "allow". Forced pushes are refused with a warning, as on Linux. Test: unit tests for the request parse and the refused forms; live scenario 12 (`git push` prompt in the Kiro terminal).

@@ -155,9 +155,10 @@ pub fn run(ide: Ide, repo: &Path, publish: &[u16], _prompt: bool) -> ExitCode {
         ],
     );
     let mut service = ServiceSession::new(vec![repo.clone(), user_data.clone()], sandbox_sid);
+    let broker = session.broker.clone().unwrap_or_default();
     let started = service
         .begin()
-        .and_then(|()| start_kiro(&program, &repo, &user_data, &password));
+        .and_then(|()| start_kiro(&program, &repo, &user_data, &password, &broker));
     let exit = match started {
         Ok(running) => {
             let code = wait_for_exit(&running);
@@ -229,6 +230,7 @@ fn start_kiro(
     repo: &Path,
     user_data: &Path,
     password: &Secret,
+    broker: &str,
 ) -> Result<launch::Sandboxed, String> {
     let proxy = format!("http://127.0.0.1:{PROXY_PORT}");
     let mirror = format!("http://127.0.0.1:{MIRROR_PORT}");
@@ -267,6 +269,8 @@ fn start_kiro(
     env.push(("GIT_CONFIG_COUNT".to_owned(), "1".to_owned()));
     env.push(("GIT_CONFIG_KEY_0".to_owned(), "safe.directory".to_owned()));
     env.push(("GIT_CONFIG_VALUE_0".to_owned(), repo.display().to_string()));
+    // The sandboxed IDE and its helpers send their brokered requests to this pipe (17a.1c).
+    env.push(("PKS_BROKER_PIPE".to_owned(), broker.to_owned()));
     // Chromium on Windows takes its proxy from the system settings, not from the variables.
     let args = vec![
         format!("--proxy-server={proxy}"),
@@ -428,6 +432,8 @@ struct Session {
     stop: Arc<AtomicBool>,
     threads: Vec<JoinHandle<()>>,
     log: Arc<Mutex<Option<Logger>>>,
+    /// The broker pipe's name, while the session runs (Phase 17a.1c).
+    broker: Option<String>,
 }
 
 impl Session {
@@ -466,11 +472,13 @@ impl Session {
             stop,
             threads: Vec::new(),
             log,
+            broker: None,
         };
         // A server that started must not outlive a session that did not.
         if let Err(message) = session
             .start_mirror()
             .and_then(|()| session.start_proxy(effective))
+            .and_then(|()| session.start_broker())
         {
             session.close();
             return Err(message);
@@ -559,9 +567,39 @@ impl Session {
         }
     }
 
-    /// Stops the proxy and the mirror, and closes the log with its signed checkpoint.
+    /// The broker pipe on which the sandbox asks the host to open links (Phase 17a.1c). The
+    /// pipe belongs to this session, and the sandbox learns its name from the environment.
+    fn start_broker(&mut self) -> Result<(), String> {
+        let name = pks_sandbox::windows::broker::pipe_name(&self.id)
+            .map_err(|e| format!("cannot name the broker pipe: {e}"))?;
+        let owner = pks_sandbox::windows::account::current_user_sid()
+            .map_err(|e| format!("cannot read your account: {e}"))?;
+        let sandbox = pks_sandbox::windows::account::account_sid_text(
+            pks_sandbox::windows::account::SANDBOX_ACCOUNT,
+        )
+        .map_err(|e| format!("cannot read the sandbox account: {e}"))?;
+        let stop = Arc::clone(&self.stop);
+        let handler: Arc<dyn pks_sandbox::broker::Handler + Send + Sync> =
+            Arc::new(super::windows_broker::ConsoleHost);
+        let serve_name = name.clone();
+        self.threads.push(std::thread::spawn(move || {
+            if let Err(error) =
+                pks_sandbox::windows::broker::serve(&serve_name, &owner, &sandbox, handler, stop)
+            {
+                eprintln!("ide: the broker stopped: {error}");
+            }
+        }));
+        self.broker = Some(name);
+        Ok(())
+    }
+
+    /// Stops the proxy, the mirror and the broker, and closes the log with its signed checkpoint.
     fn close(mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        if let Some(name) = &self.broker {
+            // The broker waits for a client; this one wakes it so it sees the stop flag.
+            pks_sandbox::windows::broker::wake(name);
+        }
         for thread in self.threads.drain(..) {
             let _ = thread.join();
         }
