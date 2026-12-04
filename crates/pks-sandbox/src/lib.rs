@@ -7,6 +7,7 @@
 //! mount namespace and Landlock; command and argument matching is never used
 //! to decide what the IDE may do (PRD §4, principle 1).
 
+pub mod broker;
 pub mod spec;
 
 #[cfg(target_os = "linux")]
