@@ -303,11 +303,34 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
     };
     // Undo grants left by a previous run that stopped while a session was open.
     let _ = pipe::repair(&log, &owner);
-    let serving = std::thread::spawn(move || pipe_loop(&owner, &log));
+
+    // Clone owner for use in listener_loop.
+    let owner_clone = owner.clone();
+
+    // Start the pipe loop.
+    let pipe_serving = std::thread::spawn(move || pipe_loop(&owner, &log));
+
+    // Start the listener polling thread.
+    let account_sid = account::account_sid_text(account::SANDBOX_ACCOUNT).ok();
+    let listener_serving =
+        account_sid.map(|sid| std::thread::spawn(move || listener_loop(&sid, &owner_clone)));
+
     report(SERVICE_RUNNING, SERVICE_ACCEPT_STOP);
+
+    // Wait for stop signal.
     let _ = receiver.recv();
+
     report(SERVICE_STOP_PENDING, 0);
-    stop_pipe_loop(&serving);
+
+    // Stop listener polling thread.
+    if let Some(handle) = listener_serving {
+        STOPPING.store(true, Ordering::SeqCst);
+        let _ = pipe::send("STOP");
+        let _ = handle.join();
+    }
+
+    // Stop pipe loop.
+    stop_pipe_loop(&pipe_serving);
     report(SERVICE_STOPPED, 0);
 }
 
@@ -320,6 +343,64 @@ fn pipe_loop(owner: &str, log: &GrantLog) {
         if pipe::serve_one(owner, log, &mut session).is_err() {
             std::thread::sleep(PIPE_RETRY);
         }
+    }
+}
+
+/// Polls the sandbox's TCP listeners and blocks new ports until the user approves them.
+/// Runs on its own thread and stops when STOPPING is set.
+fn listener_loop(account_sid: &str, _owner_sid: &str) {
+    use crate::windows::listeners::{self, PortWatch};
+    use crate::windows::network;
+
+    // Open the WFP engine once for all port blocking operations.
+    let engine = match network::Engine::open() {
+        Ok(e) => e,
+        Err(e) => {
+            eprintln!("listener_loop: cannot open WFP engine: {e}");
+            return;
+        }
+    };
+
+    let mut port_watch = PortWatch::default();
+    let mut blocked_ports: Vec<network::PortBlock> = Vec::new();
+
+    // Interval between listener polls.
+    const POLL_INTERVAL: Duration = Duration::from_secs(2);
+
+    while !STOPPING.load(Ordering::SeqCst) {
+        // Get current listeners.
+        let listeners = match listeners::sandbox_listeners(account_sid.as_bytes()) {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!("listener_loop: cannot read listeners: {e}");
+                std::thread::sleep(POLL_INTERVAL);
+                continue;
+            }
+        };
+
+        // Find new ports to offer.
+        let new_ports = port_watch.update(&listeners);
+
+        for port in new_ports {
+            // Block the port for other accounts.
+            match network::block_port(&engine, port) {
+                Ok(block) => {
+                    blocked_ports.push(block);
+                    // TODO: send PORT OFFER to host via pipe to show popup
+                    eprintln!("listener_loop: blocked port {port} (waiting for approval)");
+                }
+                Err(e) => {
+                    eprintln!("listener_loop: cannot block port {port}: {e}");
+                }
+            }
+        }
+
+        std::thread::sleep(POLL_INTERVAL);
+    }
+
+    // Clean up: unblock all ports when stopping.
+    for block in blocked_ports {
+        let _ = network::unblock_port(&engine, block);
     }
 }
 
