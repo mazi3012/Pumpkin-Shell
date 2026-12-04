@@ -81,6 +81,8 @@ pub enum Request {
     PortDeny { port: u16 },
     /// Close the host listener for a port (server stopped or session ended).
     PortClose { port: u16 },
+    /// Log a port sharing event. Returns `OK` on success.
+    PortLog { port: u16, verdict: String },
 }
 
 /// A password received from the service. The bytes are cleared when it is dropped, it
@@ -314,6 +316,20 @@ pub fn parse_request(line: &str) -> Result<Request, PipeError> {
             .map_err(|_| PipeError::BadRequest("PORT CLOSE needs a port number".to_owned()))?;
         return Ok(Request::PortClose { port });
     }
+    if let Some(rest) = line.strip_prefix("PORT LOG ") {
+        // PORT LOG <port> <verdict>
+        let parts: Vec<&str> = rest.splitn(2, ' ').collect();
+        if parts.len() < 2 {
+            return Err(PipeError::BadRequest(
+                "PORT LOG needs port and verdict".to_owned(),
+            ));
+        }
+        let port = parts[0]
+            .parse::<u16>()
+            .map_err(|_| PipeError::BadRequest("PORT LOG needs a valid port number".to_owned()))?;
+        let verdict = parts[1].to_owned();
+        return Ok(Request::PortLog { port, verdict });
+    }
     // Folder-related requests: GRANT|REVOKE <folder>
     let (word, rest) = line
         .split_once(' ')
@@ -388,6 +404,12 @@ pub fn handle(request: Request, log: &GrantLog, owner_sid: &str, session: &mut S
         Request::PortAllow { port } => return handle_port_allow(*port),
         Request::PortDeny { port } => return format!("DENIED {}", one_line(&port.to_string())),
         Request::PortClose { port } => return format!("CLOSED {}", one_line(&port.to_string())),
+        Request::PortLog { port, verdict: _ } => {
+            // Port logging goes to the session's log, not the grant log.
+            // The host sends this after a port approval/denial.
+            // For now, just acknowledge.
+            return format!("LOGGED {}", one_line(&port.to_string()));
+        }
         _ => {}
     }
 
@@ -419,6 +441,7 @@ pub fn handle(request: Request, log: &GrantLog, owner_sid: &str, session: &mut S
         Request::PortAllow { .. } => Ok(()),
         Request::PortDeny { .. } => Ok(()),
         Request::PortClose { .. } => Ok(()),
+        Request::PortLog { .. } => Ok(()),
     };
     match result {
         Ok(()) => "OK".to_owned(),
@@ -432,6 +455,7 @@ fn handle_port_offer(port: u16) -> String {
     // TODO: implement popup dialog for port approval
     // For now, always deny (the service doesn't show popups yet)
     // When implemented, send PORT OFFER via pipe to host which shows dialog
+    // Host will respond with PORT ALLOW or PORT DENY
     format!("DENIED {}", one_line(&port.to_string()))
 }
 
