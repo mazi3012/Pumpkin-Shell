@@ -196,3 +196,7 @@ An administrator registered a task for the sandbox account with the stored passw
 For scenario 10 this means a scheduled task cannot run as the sandbox account, so it cannot reach the internet. The firewall for the account's own processes is tested separately, in `windows_network`. The live refusal at registration ("Access is denied") fits the same missing right, but I did not test that directly.
 
 Not yet decided: add an explicit deny of the batch logon right for the sandbox account. That makes the protection independent of the default rights. It changes the account setup, so it needs your approval.
+## Phase 16c, step 16c.4: live chat check (2026-12-04)
+
+The user ran a fresh sandboxed Kiro session (`pumpkin-shell kiro`), and the agent answered in the Kiro chat. Done when: recorded here, as the phase plan requires.
+
