@@ -405,12 +405,17 @@ fn main() -> ExitCode {
 fn open_project(
     ide: ide::Ide,
     path: Option<PathBuf>,
-    _no_dashboard: bool,
+    no_dashboard: bool,
     publish: Vec<u16>,
     prompt: bool,
 ) -> ExitCode {
     let path = path.unwrap_or_else(|| PathBuf::from("."));
-    ide::run(ide, &path, &publish, prompt)
+    let dashboard = if no_dashboard {
+        None
+    } else {
+        Some(dashboard::DEFAULT_PORT)
+    };
+    ide::run(ide, &path, &publish, prompt, dashboard)
 }
 
 /// Opens the project in an IDE. Without a folder, a window asks for one. The

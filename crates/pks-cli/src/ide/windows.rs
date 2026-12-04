@@ -52,7 +52,33 @@ const KIRO_SETTINGS: &str = "{
 
 /// Runs Kiro on `repo` as the sandbox account. Returns Kiro's exit code, or 2 when the
 /// session could not start (Kiro is not started in that case).
-pub fn run(ide: Ide, repo: &Path, publish: &[u16], _prompt: bool) -> ExitCode {
+pub fn run(
+    ide: Ide,
+    repo: &Path,
+    publish: &[u16],
+    _prompt: bool,
+    dashboard: Option<u16>,
+) -> ExitCode {
+    // The dashboard is a read-only page on loopback (PRD FR-DASH). `None` means --no-dashboard.
+    let dashboard_row = match dashboard {
+        None => banner::Row {
+            mark: "○",
+            label: "Dashboard",
+            value: "off (--no-dashboard)".to_owned(),
+        },
+        Some(port) => match crate::dashboard::start_in_background(port) {
+            Ok(bound) => banner::Row {
+                mark: "●",
+                label: "Dashboard",
+                value: format!("http://127.0.0.1:{bound}/"),
+            },
+            Err(message) => banner::Row {
+                mark: "!",
+                label: "Dashboard",
+                value: format!("{message}. Use pumpkin-shell dashboard --port 9000"),
+            },
+        },
+    };
     let setup = |message: String| {
         eprintln!("ide: {message}");
         ExitCode::from(EXIT_SETUP)
@@ -147,6 +173,7 @@ pub fn run(ide: Ide, repo: &Path, publish: &[u16], _prompt: bool) -> ExitCode {
                 label: "Network",
                 value: format!("proxy 127.0.0.1:{PROXY_PORT}, mirror 127.0.0.1:{MIRROR_PORT}"),
             },
+            dashboard_row,
             banner::Row {
                 mark: "○",
                 label: "Not yet",

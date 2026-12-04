@@ -25,6 +25,22 @@ use ::windows::Win32::System::Threading::{
     PROCESS_TERMINATE, TerminateProcess,
 };
 
+/// Whether the process with this ID is still running. A process that cannot be opened
+/// counts as not running.
+#[must_use]
+pub fn is_running(pid: u32) -> bool {
+    // SAFETY: OpenProcess takes no pointers. The handle is closed below when it opened.
+    let Ok(handle) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }) else {
+        return false;
+    };
+    let mut code = 0u32;
+    // SAFETY: `code` lives for the call, and the handle is open.
+    let read = unsafe { GetExitCodeProcess(handle, &mut code) }.is_ok();
+    // SAFETY: the handle was opened above and is closed once.
+    let _ = unsafe { CloseHandle(handle) };
+    read && code == STILL_ACTIVE.0 as u32
+}
+
 /// Exit code given to every process this module ends.
 const KILLED_EXIT_CODE: u32 = 1;
 /// How many passes to make. A process started during one pass is caught by the next.
@@ -299,5 +315,16 @@ mod com_helper_tests {
     fn other_processes_under_svchost_are_reported() {
         assert!(!is_com_helper("ping.exe", "svchost.exe"));
         assert!(!is_com_helper("cmd.exe", "svchost.exe"));
+    }
+}
+
+#[cfg(test)]
+mod liveness_tests {
+    use super::is_running;
+
+    #[test]
+    fn this_process_is_running_and_a_missing_id_is_not() {
+        assert!(is_running(std::process::id()));
+        assert!(!is_running(u32::MAX));
     }
 }
