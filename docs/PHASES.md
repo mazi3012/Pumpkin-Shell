@@ -37,7 +37,7 @@ Ordered roadmap for building v1.0. Work one phase at a time, in number order. A 
 | 17c | Windows network and process monitor: ETW, WFP audit, ask prompt, host_ports | PRD 13 | Windows | | deferred: after the first Windows release |
 | 17d | Windows alerts and control: toasts, pause, resume, kill, watch, dashboard start, folder picker | PRD 15 | Windows | | deferred: after the first Windows release (the dashboard start is built and stays in) |
 | 17e | Windows published ports (asked for by the user on 2026-12-04) | FR-PUB | Windows | | in-progress (branch `phase-17a-windows-brokers`, one PR with 17a; step 17e.1 done) |
-| 22 | Windows release verification: escape corpus, the claimed scenarios on Windows 11 (Windows 10 open) | PRD 16 | Windows | | todo; first Windows release, phase 3 of 3 |
+| 22 | Windows release verification: escape corpus, the claimed scenarios on Windows 10 and 11 | PRD 16 | Windows | | todo; first Windows release, phase 3 of 3 |
 
 **First-release scope (set 2026-11-21, see DECISIONS.md):** Linux and Kiro only. Phases 6, 13, 16 and 17 are deferred until after the first release. Phase 6 keeps its number, and it is out of order on purpose. The PRD runs the Windows proof of concept early, so the design can change before anything depends on it. Nothing in the first release waits on Phase 6.
 
@@ -531,7 +531,7 @@ Deferred until after the first Windows release: 17b (decoys, staged writes, mass
 
 Claimed on Windows in the first release: the sandbox account, the file and network limits from Phase 16b, sign-in and link opening, published ports with approval, and the dashboard start. Not claimed on Windows in that release: decoys, staged writes and review, the process and network monitor, pause and kill, and the scenarios that depend on them. The release notes must say so.
 
-Open, not decided by the user yet: whether the first release also covers Windows 10 (this PC runs Windows 11 only), and the 1.0.6 release-tag decision for Phase 21.
+Decided by the user (2026-12-04): Windows 10 and Windows 11 both go in the first release. This PC runs Windows 11 only, so Windows 10 checks need another machine or a VM. Open, not decided yet: the 1.0.6 release-tag decision for Phase 21.
 
 **Phase 17a: Windows brokers.** Goal: URL open and the OAuth callback work on Windows, through named pipes limited to the service and the sandbox account (PRD 6.2). Git push approval is deferred (see the first-release block above). Done when: PRD scenario 2 (sign-in callback) passes on Windows, and the broker pipes refuse every other account. Scenario 12 (git push prompt) is not part of the first Windows release.
 
@@ -550,7 +550,7 @@ Open, not decided by the user yet: whether the first release also covers Windows
 - 17e.5 **Close and log.** A share ends when its server stops or the session ends. Each share, denial and close goes to the signed log (`layer = "pub"`). The banner and the dashboard show active shares.
 - 17e.6 **Security tests.** The Linux 20.8 tests, ported to Windows.
 
-**Phase 22: Windows release verification.** Goal: the Windows release can be claimed. Escape corpus 100 percent on Windows, the claimed scenarios (first-release block above) run on Windows 11 (Windows 10 coverage is open, the user has not decided), the Windows installer and release tag checked (Phase 21), and the ARM64 decision recorded. Done when: all of those are recorded in `docs/poc/` with the results.
+**Phase 22: Windows release verification.** Goal: the Windows release can be claimed. Escape corpus 100 percent on Windows, the claimed scenarios (first-release block above) run on Windows 10 and Windows 11, the Windows installer and release tag checked (Phase 21), and the ARM64 decision recorded. Done when: all of those are recorded in `docs/poc/` with the results.
 
 ## Phase 17a steps (branch `phase-17a-windows-brokers`, started 2026-12-04)
 
