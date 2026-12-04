@@ -78,7 +78,7 @@ Linux 1.0.5 is the released baseline and the reference. Windows work follows the
 6. **One phase, one branch, one PR**, as above. The next phase starts only after the user merges the current PR.
 7. **Linux stays unchanged.** A Windows phase that touches shared code keeps every Linux test passing. Any Linux behavior change needs its own phase and the user's approval.
 
-The Windows phase plan is in `docs/PHASES.md` (16c, 17a to 17e, 21, 22). Run order: 16c, 17a, 17b, 17c, 17d, 17e (only if the user asks for port sharing on Windows), 21, 22.
+The Windows phase plan is in `docs/PHASES.md` (16c, 17a to 17e, 21, 22). Run order for the first Windows release (decided 2026-12-04, approved by the user): 16c; then 17a with 17e as one phase and one PR; then 21 and 22. Deferred until after that release: 17b, 17c, and the rest of 17d. The dashboard start is already built and stays in.
 
 ## Communication style (user rule)
 - Keep chat replies short. Explain in more detail only when the user asks.

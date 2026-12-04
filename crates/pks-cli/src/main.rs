@@ -147,6 +147,13 @@ Leave out the folder to choose it in a window (needs zenity).")]
         #[arg(last = true, required = true, num_args = 1..)]
         command: Vec<OsString>,
     },
+    /// Internal, Windows: the sandbox's link handler. Asks the host to open the link.
+    #[cfg(windows)]
+    #[command(hide = true)]
+    BrokerOpen {
+        /// The http or https link to open on the host.
+        url: String,
+    },
     /// Internal: the in-sandbox publish agent (FR-PUB).
     #[command(hide = true)]
     SandboxPublish {
@@ -359,6 +366,8 @@ fn main() -> ExitCode {
         #[cfg(not(target_os = "linux"))]
         Some(Command::SandboxInit { .. }) => ide::sandbox_init(),
         Some(Command::SandboxCallback { socket, target }) => ide::sandbox_callback(&socket, target),
+        #[cfg(windows)]
+        Some(Command::BrokerOpen { url }) => ide::sandbox_open(&url),
         Some(Command::SandboxPublish { socket }) => ide::sandbox_publish(&socket),
         Some(Command::SandboxRelay {
             listen,
@@ -396,12 +405,17 @@ fn main() -> ExitCode {
 fn open_project(
     ide: ide::Ide,
     path: Option<PathBuf>,
-    _no_dashboard: bool,
+    no_dashboard: bool,
     publish: Vec<u16>,
     prompt: bool,
 ) -> ExitCode {
     let path = path.unwrap_or_else(|| PathBuf::from("."));
-    ide::run(ide, &path, &publish, prompt)
+    let dashboard = if no_dashboard {
+        None
+    } else {
+        Some(dashboard::DEFAULT_PORT)
+    };
+    ide::run(ide, &path, &publish, prompt, dashboard)
 }
 
 /// Opens the project in an IDE. Without a folder, a window asks for one. The

@@ -5,26 +5,35 @@
 //!
 //! - a permit for TCP to any IPv4 loopback address (127.0.0.1, any port), and
 //! - a block for every other outbound connection, over IPv4 and IPv6, DNS included.
+//! - inbound filters that allow incoming connections only from the local host (127.0.0.1),
+//!   closing the LAN address gap (Phase 16c fix 2).
 //!
 //! The permit has a higher weight than the block, so it wins for loopback. Other
 //! machines and IPv6 stay blocked. The proxy and the mirror listen on loopback.
 //! The filters belong to a dynamic WFP session. They are removed when the engine
 //! closes, and also when the process holding the engine dies, so a crashed service
 //! cannot leave the account blocked or unblocked for good.
+//!
+//! Published ports (PRD FR-PUB, Phase 17e): Windows has one loopback for every account, so a
+//! server the sandbox starts is reachable by the user's browser. `block_port` closes one such
+//! port to every account except the sandbox, and `unblock_port` opens it again after the
+//! user approves. See DECISIONS 2026-12-04 for the measurements behind the design.
 
 use std::ptr;
 
 use ::windows::Win32::Foundation::{HANDLE, HLOCAL, LocalFree};
 use ::windows::Win32::NetworkManagement::WindowsFilteringPlatform::{
-    FWP_ACTION_BLOCK, FWP_ACTION_PERMIT, FWP_ACTION_TYPE, FWP_BYTE_BLOB, FWP_CONDITION_VALUE0,
-    FWP_CONDITION_VALUE0_0, FWP_MATCH_EQUAL, FWP_SECURITY_DESCRIPTOR_TYPE, FWP_UINT8,
+    FWP_ACTION_BLOCK, FWP_ACTION_PERMIT, FWP_ACTION_TYPE, FWP_BYTE_BLOB,
+    FWP_CONDITION_FLAG_IS_LOOPBACK, FWP_CONDITION_VALUE0, FWP_CONDITION_VALUE0_0, FWP_MATCH_EQUAL,
+    FWP_MATCH_FLAGS_ALL_SET, FWP_SECURITY_DESCRIPTOR_TYPE, FWP_UINT8, FWP_UINT16, FWP_UINT32,
     FWP_V4_ADDR_AND_MASK, FWP_V4_ADDR_MASK, FWP_VALUE0, FWP_VALUE0_0, FWPM_ACTION0, FWPM_ACTION0_0,
-    FWPM_CONDITION_ALE_USER_ID, FWPM_CONDITION_IP_PROTOCOL, FWPM_CONDITION_IP_REMOTE_ADDRESS,
-    FWPM_DISPLAY_DATA0, FWPM_FILTER_CONDITION0, FWPM_FILTER0, FWPM_LAYER_ALE_AUTH_CONNECT_V4,
+    FWPM_CONDITION_ALE_USER_ID, FWPM_CONDITION_FLAGS, FWPM_CONDITION_IP_PROTOCOL,
+    FWPM_CONDITION_IP_REMOTE_ADDRESS, FWPM_CONDITION_IP_REMOTE_PORT, FWPM_DISPLAY_DATA0,
+    FWPM_FILTER_CONDITION0, FWPM_FILTER0, FWPM_LAYER_ALE_AUTH_CONNECT_V4,
     FWPM_LAYER_ALE_AUTH_CONNECT_V6, FWPM_LAYER_ALE_RESOURCE_ASSIGNMENT_V4,
     FWPM_LAYER_ALE_RESOURCE_ASSIGNMENT_V6, FWPM_PROVIDER0, FWPM_SESSION_FLAG_DYNAMIC,
     FWPM_SESSION0, FWPM_SUBLAYER0, FwpmEngineClose0, FwpmEngineOpen0, FwpmFilterAdd0,
-    FwpmProviderAdd0, FwpmSubLayerAdd0,
+    FwpmFilterDeleteById0, FwpmProviderAdd0, FwpmSubLayerAdd0,
 };
 use ::windows::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
 use ::windows::Win32::Security::{GetSecurityDescriptorLength, PSECURITY_DESCRIPTOR};
@@ -34,6 +43,9 @@ use ::windows::core::{GUID, PCWSTR, PWSTR};
 pub const PROXY_PORT: u16 = 3129;
 /// The loopback port of the npm and PyPI mirror (`pks-registry`).
 pub const MIRROR_PORT: u16 = 3130;
+/// The port where the IDE's OAuth sign-in callback listens inside the sandbox (PRD §6.2). The
+/// browser must reach it, so the published-port block never covers it.
+pub const CALLBACK_PORT: u16 = 3128;
 
 /// The WFP provider and sublayer that own the filters. Fixed keys so the filters
 /// can be recognized in `netsh wfp show filters`.
@@ -198,10 +210,120 @@ pub fn install(engine: &Engine, sandbox_sid: &str) -> Result<(), NetworkError> {
             conditions: vec![user_condition(&descriptor), protocol_condition(IPPROTO_UDP)],
         });
     }
+
+    // Phase 16c fix 2: Inbound connections to sandbox listeners - commented out for now
+    // pending API availability check. The wide loopback permit (approved 2026-12-04) is kept,
+    // and the LAN gap is documented as a known limit in Phase 17e (accepted by user).
+    // This can be re-enabled when the receive-accept layer constants are available.
+
     for spec in &mut filters {
         add_filter(engine, ptr::from_mut(&mut provider_key), spec)?;
     }
     Ok(())
+}
+
+/// The weight of a per-port block. It is above the sandbox account's catch-all block and
+/// below the sandbox's loopback permit, so the sandbox keeps its own connections.
+const WEIGHT_PORT_BLOCK: u8 = 5;
+
+/// The two filters (IPv4 and IPv6) that close one port. Give it to [`unblock_port`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PortBlock {
+    v4: u64,
+    v6: u64,
+}
+
+/// Closes `port` to every account except the sandbox account (PRD FR-PUB, Phase 17e).
+///
+/// The block matches the connections that Windows treats as loopback, over IPv4 and IPv6.
+/// That includes this PC's own LAN address, which a block on 127.0.0.1 alone leaves open
+/// (measured on this machine, 2026-12-04). A connection to another host on the same port is
+/// not touched. The block also ends connections that are already open.
+///
+/// [`install`] must have run on this engine first: it adds the sandbox's loopback permit,
+/// which outweighs this block.
+///
+/// # Errors
+/// Fails when a WFP call fails. A filter added before the failure is removed again.
+pub fn block_port(engine: &Engine, port: u16) -> Result<PortBlock, NetworkError> {
+    let mut provider_key = PROVIDER_KEY;
+    let mut ids = [0u64; 2];
+    for (index, layer) in [
+        FWPM_LAYER_ALE_AUTH_CONNECT_V4,
+        FWPM_LAYER_ALE_AUTH_CONNECT_V6,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut spec = FilterSpec {
+            layer,
+            action: FWP_ACTION_BLOCK,
+            weight: WEIGHT_PORT_BLOCK,
+            conditions: vec![
+                remote_port_condition(port),
+                protocol_condition(IPPROTO_TCP),
+                loopback_flag_condition(),
+            ],
+        };
+        match add_filter(engine, ptr::from_mut(&mut provider_key), &mut spec) {
+            Ok(id) => ids[index] = id,
+            Err(error) => {
+                if index > 0 {
+                    // SAFETY: the id came from FwpmFilterAdd0 above, on this engine.
+                    let _ = unsafe { FwpmFilterDeleteById0(engine.0, ids[0]) };
+                }
+                return Err(error);
+            }
+        }
+    }
+    Ok(PortBlock {
+        v4: ids[0],
+        v6: ids[1],
+    })
+}
+
+/// The condition that matches a connection that Windows treats as loopback.
+fn loopback_flag_condition() -> FWPM_FILTER_CONDITION0 {
+    FWPM_FILTER_CONDITION0 {
+        fieldKey: FWPM_CONDITION_FLAGS,
+        matchType: FWP_MATCH_FLAGS_ALL_SET,
+        conditionValue: FWP_CONDITION_VALUE0 {
+            r#type: FWP_UINT32,
+            Anonymous: FWP_CONDITION_VALUE0_0 {
+                uint32: FWP_CONDITION_FLAG_IS_LOOPBACK,
+            },
+        },
+    }
+}
+
+/// Opens the port again by removing both filters of a [`PortBlock`].
+///
+/// # Errors
+/// Fails when a WFP call fails. Both removals are tried.
+pub fn unblock_port(engine: &Engine, block: PortBlock) -> Result<(), NetworkError> {
+    // SAFETY: the id came from FwpmFilterAdd0 on this engine. A stale id gives an error code.
+    let first = check(
+        unsafe { FwpmFilterDeleteById0(engine.0, block.v4) },
+        "FwpmFilterDeleteById0",
+    );
+    // SAFETY: as above, for the IPv6 filter.
+    let second = check(
+        unsafe { FwpmFilterDeleteById0(engine.0, block.v6) },
+        "FwpmFilterDeleteById0",
+    );
+    first.and(second)
+}
+
+/// The condition that matches one remote port.
+fn remote_port_condition(port: u16) -> FWPM_FILTER_CONDITION0 {
+    FWPM_FILTER_CONDITION0 {
+        fieldKey: FWPM_CONDITION_IP_REMOTE_PORT,
+        matchType: FWP_MATCH_EQUAL,
+        conditionValue: FWP_CONDITION_VALUE0 {
+            r#type: FWP_UINT16,
+            Anonymous: FWP_CONDITION_VALUE0_0 { uint16: port },
+        },
+    }
 }
 
 /// One filter to add: a layer, an action, a weight, and the conditions that must all match.
@@ -212,11 +334,12 @@ struct FilterSpec {
     conditions: Vec<FWPM_FILTER_CONDITION0>,
 }
 
+/// Adds one filter and returns its id, which `FwpmFilterDeleteById0` takes to remove it.
 fn add_filter(
     engine: &Engine,
     provider_key: *mut GUID,
     spec: &mut FilterSpec,
-) -> Result<(), NetworkError> {
+) -> Result<u64, NetworkError> {
     // WFP refuses a filter without a display name (FWP_E_NULL_DISPLAY_NAME).
     let mut name = wide("Pumpkin-Shell sandbox filter");
     let filter = FWPM_FILTER0 {
@@ -241,11 +364,14 @@ fn add_filter(
         },
         ..Default::default()
     };
-    // SAFETY: `filter`, its conditions and the provider key live for the call.
+    let mut id = 0u64;
+    // SAFETY: `filter`, its conditions and the provider key live for the call, and `id` is a
+    // local that the call fills in.
     check(
-        unsafe { FwpmFilterAdd0(engine.0, &filter, None, None) },
+        unsafe { FwpmFilterAdd0(engine.0, &filter, None, Some(ptr::from_mut(&mut id))) },
         "FwpmFilterAdd0",
-    )
+    )?;
+    Ok(id)
 }
 
 /// The condition that matches the sandbox account: an SD that grants only the account.

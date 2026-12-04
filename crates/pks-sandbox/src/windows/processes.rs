@@ -25,6 +25,37 @@ use ::windows::Win32::System::Threading::{
     PROCESS_TERMINATE, TerminateProcess,
 };
 
+/// Whether the process with this ID is still running. A process that cannot be opened
+/// counts as not running.
+#[must_use]
+pub fn is_running(pid: u32) -> bool {
+    // SAFETY: OpenProcess takes no pointers. The handle is closed below when it opened.
+    let Ok(handle) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }) else {
+        return false;
+    };
+    let mut code = 0u32;
+    // SAFETY: `code` lives for the call, and the handle is open.
+    let read = unsafe { GetExitCodeProcess(handle, &mut code) }.is_ok();
+    // SAFETY: the handle was opened above and is closed once.
+    let _ = unsafe { CloseHandle(handle) };
+    read && code == STILL_ACTIVE.0 as u32
+}
+
+/// Whether the process with this ID runs as the account. A process that cannot be opened or
+/// read counts as not owned, so an unreadable process is never mistaken for the sandbox's.
+#[must_use]
+pub fn pid_runs_as(pid: u32, account_sid: &[u8]) -> bool {
+    // SAFETY: OpenProcess takes no pointers. The handle is closed below when it opened.
+    let Ok(process) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) })
+    else {
+        return false;
+    };
+    let owned = is_owned_by(process, account_sid).unwrap_or(false);
+    // SAFETY: the handle was opened above and is closed once.
+    let _ = unsafe { CloseHandle(process) };
+    owned
+}
+
 /// Exit code given to every process this module ends.
 const KILLED_EXIT_CODE: u32 = 1;
 /// How many passes to make. A process started during one pass is caught by the next.
@@ -99,7 +130,7 @@ fn kill_pass(account_sid: &[u8]) -> Result<Vec<String>, ProcessError> {
                 .cloned()
                 .unwrap_or_else(|| "a process that already exited".to_owned());
             // Ended like any other process, but not reported (see `is_com_helper`).
-            if is_com_helper(name, &parent_name) {
+            if is_com_helper(name, &parent_name) || is_console_helper(name) {
                 continue;
             }
             ended.push(format!(
@@ -118,6 +149,14 @@ fn kill_pass(account_sid: &[u8]) -> Result<Vec<String>, ProcessError> {
 /// not reported either.
 fn is_com_helper(image: &str, parent: &str) -> bool {
     image.eq_ignore_ascii_case("dllhost.exe") && parent.eq_ignore_ascii_case("svchost.exe")
+}
+
+/// The console host (`conhost.exe`) that Windows starts for a shell's window. It ends with the
+/// shell and cannot run a program of its own. It is ended at session end but not reported
+/// (Phase 17e, 2026-12-04: it was the largest source of false alarms). Known limit: a program
+/// that names its own file `conhost.exe` is not reported either.
+fn is_console_helper(image: &str) -> bool {
+    image.eq_ignore_ascii_case("conhost.exe")
 }
 
 /// The file name of a process from its snapshot entry, without the path.
@@ -299,5 +338,29 @@ mod com_helper_tests {
     fn other_processes_under_svchost_are_reported() {
         assert!(!is_com_helper("ping.exe", "svchost.exe"));
         assert!(!is_com_helper("cmd.exe", "svchost.exe"));
+    }
+}
+
+#[cfg(test)]
+mod liveness_tests {
+    use super::is_running;
+
+    #[test]
+    fn this_process_is_running_and_a_missing_id_is_not() {
+        assert!(is_running(std::process::id()));
+        assert!(!is_running(u32::MAX));
+    }
+}
+
+#[cfg(test)]
+mod console_helper_tests {
+    use super::is_console_helper;
+
+    #[test]
+    fn a_console_host_is_not_reported_and_other_processes_are() {
+        assert!(is_console_helper("conhost.exe"));
+        assert!(is_console_helper("CONHOST.EXE"));
+        assert!(!is_console_helper("powershell.exe"));
+        assert!(!is_console_helper("dllhost.exe"));
     }
 }

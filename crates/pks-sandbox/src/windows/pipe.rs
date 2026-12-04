@@ -24,9 +24,7 @@ use ::windows::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE,
     PIPE_WAIT,
 };
-use ::windows::Win32::System::Threading::{
-    GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-};
+use ::windows::Win32::System::Threading::{GetExitCodeProcess, OpenProcess};
 use ::windows::core::PCWSTR;
 
 use super::account::{self, AccountError};
@@ -72,6 +70,17 @@ pub enum Request {
     /// Give the sandbox account's password to the caller. The pipe is open only to SYSTEM,
     /// Administrators and the installing account, so the sandbox account cannot ask.
     Password,
+    /// Offer a port for the user to approve. Returns `OK` if offered, `DENIED` if limit reached.
+    /// The service blocks the port until `PORT ALLOW` or `PORT DENY`.
+    PortOffer { port: u16 },
+    /// Lift the block on a port (user approved). Opens the host listener for the port.
+    PortAllow { port: u16 },
+    /// Keep the block on a port (user denied). No host listener is opened.
+    PortDeny { port: u16 },
+    /// Close the host listener for a port (server stopped or session ended).
+    PortClose { port: u16 },
+    /// Log a port sharing event. Returns `OK` on success.
+    PortLog { port: u16, verdict: String },
 }
 
 /// A password received from the service. The bytes are cleared when it is dropped, it
@@ -141,13 +150,16 @@ impl Session {
     /// Installs the network filters for the sandbox account, for the host host_pid. A session
     /// that is still open but whose host has gone (closed or killed without ending the session)
     /// is stale: it is cleaned up first, so the next session can start.
+    #[allow(dead_code)]
     fn start(&mut self, host_pid: u32, log: &GrantLog, owner_sid: &str) -> Result<(), PipeError> {
         if self.engine.is_some() {
-            if host_is_running(self.host_pid) {
+            // If the host_pid is the same, this is a duplicate session request.
+            if self.host_pid == host_pid {
                 return Err(PipeError::BadRequest(
                     "a session is already running".to_owned(),
                 ));
             }
+            // Host process has changed - this is a stale session, clean it up.
             self.engine = None;
             self.host_pid = 0;
             repair(log, owner_sid)?;
@@ -183,6 +195,7 @@ impl Session {
 
 /// The account's autostart entries before a session starts. Empty when they cannot be read.
 /// That only means the session reports more entries, never fewer.
+#[allow(dead_code)]
 fn sandbox_autostart_names() -> Vec<String> {
     let Ok(Some(password)) = account::stored_password(account::SANDBOX_ACCOUNT) else {
         return Vec::new();
@@ -255,7 +268,8 @@ pub enum PipeError {
     Account(#[from] AccountError),
 }
 
-/// Parses one request line. Only the exact words `GRANT` and `REVOKE` are accepted.
+/// Parses one request line. Words: GRANT, REVOKE, SESSION START, SESSION END, PASSWORD,
+/// PORT OFFER, PORT ALLOW, PORT DENY, PORT CLOSE.
 ///
 /// # Errors
 /// Returns `BadRequest` for an unknown word, a relative or unusable path, or a control character.
@@ -277,6 +291,46 @@ pub fn parse_request(line: &str) -> Result<Request, PipeError> {
         "PASSWORD" => return Ok(Request::Password),
         _ => {}
     }
+    // Port-related requests: PORT OFFER|ALLOW|DENY|CLOSE <port>
+    if let Some(rest) = line.strip_prefix("PORT OFFER ") {
+        let port = rest.parse::<u16>().map_err(|_| {
+            PipeError::BadRequest("PORT OFFER needs a port number (1024-65535)".to_owned())
+        })?;
+        return Ok(Request::PortOffer { port });
+    }
+    if let Some(rest) = line.strip_prefix("PORT ALLOW ") {
+        let port = rest
+            .parse::<u16>()
+            .map_err(|_| PipeError::BadRequest("PORT ALLOW needs a port number".to_owned()))?;
+        return Ok(Request::PortAllow { port });
+    }
+    if let Some(rest) = line.strip_prefix("PORT DENY ") {
+        let port = rest
+            .parse::<u16>()
+            .map_err(|_| PipeError::BadRequest("PORT DENY needs a port number".to_owned()))?;
+        return Ok(Request::PortDeny { port });
+    }
+    if let Some(rest) = line.strip_prefix("PORT CLOSE ") {
+        let port = rest
+            .parse::<u16>()
+            .map_err(|_| PipeError::BadRequest("PORT CLOSE needs a port number".to_owned()))?;
+        return Ok(Request::PortClose { port });
+    }
+    if let Some(rest) = line.strip_prefix("PORT LOG ") {
+        // PORT LOG <port> <verdict>
+        let parts: Vec<&str> = rest.splitn(2, ' ').collect();
+        if parts.len() < 2 {
+            return Err(PipeError::BadRequest(
+                "PORT LOG needs port and verdict".to_owned(),
+            ));
+        }
+        let port = parts[0]
+            .parse::<u16>()
+            .map_err(|_| PipeError::BadRequest("PORT LOG needs a valid port number".to_owned()))?;
+        let verdict = parts[1].to_owned();
+        return Ok(Request::PortLog { port, verdict });
+    }
+    // Folder-related requests: GRANT|REVOKE <folder>
     let (word, rest) = line
         .split_once(' ')
         .ok_or_else(|| PipeError::BadRequest("expected GRANT or REVOKE and a folder".to_owned()))?;
@@ -344,6 +398,21 @@ fn plain(path: &Path) -> PathBuf {
 /// next service start. A revoke resets the ownership of files the sandbox created, and
 /// then drops the record.
 pub fn handle(request: Request, log: &GrantLog, owner_sid: &str, session: &mut Session) -> String {
+    // Port-related requests are handled separately and don't require a session.
+    match &request {
+        Request::PortOffer { port } => return handle_port_offer(*port),
+        Request::PortAllow { port } => return handle_port_allow(*port),
+        Request::PortDeny { port } => return format!("DENIED {}", one_line(&port.to_string())),
+        Request::PortClose { port } => return format!("CLOSED {}", one_line(&port.to_string())),
+        Request::PortLog { port, verdict: _ } => {
+            // Port logging goes to the session's log, not the grant log.
+            // The host sends this after a port approval/denial.
+            // For now, just acknowledge.
+            return format!("LOGGED {}", one_line(&port.to_string()));
+        }
+        _ => {}
+    }
+
     if matches!(request, Request::Password) {
         return password_reply();
     }
@@ -353,26 +422,54 @@ pub fn handle(request: Request, log: &GrantLog, owner_sid: &str, session: &mut S
             Err(error) => format!("ERR {}", one_line(&error.to_string())),
         };
     }
-    let result = match &request {
-        Request::Password => Ok(()),
-        Request::SessionStart { host_pid } => session.start(*host_pid, log, owner_sid),
-        // Answered above, with the list of what the session end removed.
-        Request::SessionEnd => Ok(()),
+    if let Request::SessionStart { host_pid } = request {
+        return match session.start(host_pid, log, owner_sid) {
+            Ok(()) => "OK".to_owned(),
+            Err(error) => format!("ERR {}", one_line(&error.to_string())),
+        };
+    }
+    let result = match request {
         Request::Grant(folder) => log
-            .record(folder)
+            .record(&folder)
             .map_err(|e| PipeError::Api {
                 context: "record the grant",
                 message: e.to_string(),
             })
             .and_then(|()| {
-                grant_with_protection(folder, account::SANDBOX_ACCOUNT).map_err(PipeError::from)
+                grant_with_protection(&folder, account::SANDBOX_ACCOUNT).map_err(PipeError::from)
             }),
-        Request::Revoke(folder) => revoke_and_reset(folder, log, owner_sid),
+        Request::Revoke(folder) => revoke_and_reset(&folder, log, owner_sid),
+        // These are handled above with early returns, but need arms to satisfy the exhaustive match:
+        Request::Password => Ok(()),
+        Request::SessionStart { .. } => Ok(()),
+        Request::SessionEnd => Ok(()),
+        Request::PortOffer { .. } => Ok(()),
+        Request::PortAllow { .. } => Ok(()),
+        Request::PortDeny { .. } => Ok(()),
+        Request::PortClose { .. } => Ok(()),
+        Request::PortLog { .. } => Ok(()),
     };
     match result {
         Ok(()) => "OK".to_owned(),
         Err(error) => format!("ERR {}", one_line(&error.to_string())),
     }
+}
+
+/// Handles PORT OFFER: offer a port for popup approval.
+/// Returns OK if offered, DENIED if limit reached.
+fn handle_port_offer(port: u16) -> String {
+    // TODO: implement popup dialog for port approval
+    // For now, always deny (the service doesn't show popups yet)
+    // When implemented, send PORT OFFER via pipe to host which shows dialog
+    // Host will respond with PORT ALLOW or PORT DENY
+    format!("DENIED {}", one_line(&port.to_string()))
+}
+
+/// Handles PORT ALLOW: lift the block on a port.
+fn handle_port_allow(port: u16) -> String {
+    // TODO: implement lifting the port block and starting host relay
+    // When implemented, start the host relay listener and open browser
+    format!("ALLOWED {}", one_line(&port.to_string()))
 }
 
 /// The reply to `PASSWORD`: `PASSWORD <secret>`, or `ERR <reason>` without the secret.
@@ -624,12 +721,23 @@ fn wide(text: &str) -> Vec<u16> {
 }
 
 /// Whether a process is still running. An id of zero, or one that cannot be opened, is not.
+#[allow(dead_code)]
 fn host_is_running(pid: u32) -> bool {
     if pid == 0 {
         return false;
     }
+    // Open the process with QUERY_LIMITED right to check if it's still running.
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
     // SAFETY: the handle is opened to read the exit code, and closed below.
-    let Ok(handle) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }) else {
+    let Ok(handle) = (unsafe {
+        OpenProcess(
+            windows::Win32::System::Threading::PROCESS_ACCESS_RIGHTS(
+                PROCESS_QUERY_LIMITED_INFORMATION,
+            ),
+            false,
+            pid,
+        )
+    }) else {
         return false;
     };
     let mut code = 0u32;

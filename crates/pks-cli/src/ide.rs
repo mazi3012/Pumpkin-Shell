@@ -1352,7 +1352,11 @@ mod tests {
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
+mod windows_broker;
+#[cfg(windows)]
 pub use windows::run;
+#[cfg(windows)]
+pub use windows_broker::sandbox_open;
 
 /// No sandbox exists on other platforms (macOS is out of scope).
 #[cfg(not(any(target_os = "linux", windows)))]

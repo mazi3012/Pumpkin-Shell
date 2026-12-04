@@ -25,19 +25,19 @@ Ordered roadmap for building v1.0. Work one phase at a time, in number order. A 
 | 13 | Code-OSS adapter, VS Code, Cursor, Windsurf | T11 | Linux | | deferred: after first release |
 | 14 | npm and PyPI mirror | T12 | Linux | | done (PR #13 merged; 7 clients through the mirror, scenario 5 accepted as mirror-level test) |
 | 15 | Linux exec/connect auditing | T13 | Linux | | done (PR #14 merged; scenarios 7 and 9 tests, fail-closed tests; first real Kiro check 2026-11-22) |
-| 16 | Windows enforcement | T14 | Windows | | 16a done (PR #43 merged; repair fix PR #45 merged; CI green on `main` at 8258316). 16b merged (PR #46, CI green on `main` at 8e88ef7), not `done`: PRD scenario 10 has no end-to-end run, and the narrower loopback rule is open (see Progress (16b) under Phase 16). Plan and split in the Phase 16 section |
-| 16c | Windows close-out: PRD scenario 10 on Windows, live checks, loopback decision | PRD 14b | Windows | | in-progress (branch `phase-16c-windows-closeout`) |
+| 16 | Windows enforcement | T14 | Windows | | 16a done (PR #43 merged; repair fix PR #45 merged; CI green on `main` at 8258316). 16b merged (PR #46, CI green on `main` at 8e88ef7). Phase 16 is done with 16c (2026-12-04): scenario 10 recorded in `docs/poc/windows-kiro.md`, and the wide loopback rule kept (DECISIONS 2026-12-04) |
+| 16c | Windows close-out: PRD scenario 10 on Windows, live checks, loopback decision | PRD 14b | Windows | | done (PR #48 merged; 16c.2 and 16c.4 done 2026-12-04; first Windows release, phase 1 of 3) |
 | 17 | Windows parity | T15 | Windows | | deferred: after first release |
 | 18 | v1.0 release (first release: Linux, Kiro) | T16 | Linux | **v1.0** | released: v1.0.0 (PR #16, 2026-11-22), patches to v1.0.4, and v1.0.5 (PR #36; tag and signed packages 2026-12-01, Latest). Corpus v1 32/32 passed 2026-12-01. Open: the done-when install check on Ubuntu 24.04 (under 5 minutes) is not verified |
 | 19 | Local dashboard (after first release) | FR-DASH | Linux | | done (Pumpkin-Shell Watch; tests and screenshot 2026-11-22) |
 | 20 | Publish a sandbox port to the host (after 1.0.3) | FR-PUB | Linux | | done (PR #23, #26, #27, #28, #29, #30, #31, #32, #33 merged; 20.1 to 20.8 built; CI green) |
-| 21 | Windows free distribution (zip, hash, Sigstore, PowerShell install, Scoop) | PRD §9 | Windows | | merged (PR #41, CI green). Open: the release-tag check (needs the 1.0.6 decision); Scoop after the first Windows release. Not done until the release check passes |
-| 17a | Windows brokers: URL open, OAuth callback, git push approval | PRD 10 | Windows | | todo |
-| 17b | Windows workspace integrity: staged writes, review, decoys, mass delete | PRD 8 | Windows | | todo |
-| 17c | Windows network and process monitor: ETW, WFP audit, ask prompt, host_ports | PRD 13 | Windows | | todo |
-| 17d | Windows alerts and control: toasts, pause, resume, kill, watch, dashboard start, folder picker | PRD 15 | Windows | | todo |
-| 17e | Windows published ports (optional: only if the user asks for it in the first Windows release) | FR-PUB | Windows | | todo |
-| 22 | Windows release verification: escape corpus, scenarios 1 to 12 on Windows 10 and 11 | PRD 16 | Windows | | todo |
+| 21 | Windows free distribution (zip, hash, Sigstore, PowerShell install, Scoop) | PRD §9 | Windows | | merged (PR #41, CI green). First Windows release, phase 3 of 3. Open: the release-tag check (needs the 1.0.6 decision); Scoop after the first Windows release. Not done until the release check passes |
+| 17a | Windows brokers: URL open, OAuth callback, git push approval | PRD 10 | Windows | | in-progress (branch `phase-17a-windows-brokers`; first Windows release, phase 2 of 3, one PR with 17e) |
+| 17b | Windows workspace integrity: staged writes, review, decoys, mass delete | PRD 8 | Windows | | deferred: after the first Windows release |
+| 17c | Windows network and process monitor: ETW, WFP audit, ask prompt, host_ports | PRD 13 | Windows | | deferred: after the first Windows release |
+| 17d | Windows alerts and control: toasts, pause, resume, kill, watch, dashboard start, folder picker | PRD 15 | Windows | | deferred: after the first Windows release (the dashboard start is built and stays in) |
+| 17e | Windows published ports (asked for by the user on 2026-12-04) | FR-PUB | Windows | | in-progress (branch `phase-17a-windows-brokers`, one PR with 17a; step 17e.1 done) |
+| 22 | Windows release verification: escape corpus, the claimed scenarios on Windows 10 and 11 | PRD 16 | Windows | | todo; first Windows release, phase 3 of 3 |
 
 **First-release scope (set 2026-11-21, see DECISIONS.md):** Linux and Kiro only. Phases 6, 13, 16 and 17 are deferred until after the first release. Phase 6 keeps its number, and it is out of order on purpose. The PRD runs the Windows proof of concept early, so the design can change before anything depends on it. Nothing in the first release waits on Phase 6.
 
@@ -398,9 +398,9 @@ Extra, not in the original list: clipboard copy out and paste in, each after a d
 **Goal:** PRD scenario 10 passes on Windows, and the open 16b items are checked or decided. Phase 16 becomes `done` when this phase's Done-when list passes.
 
 16c.1. The session end reports what it removed: each process of the sandbox account, scheduled task, Run value and Startup file. The host writes one WIN-PERSIST (HIGH) finding per item to the signed log and prints it. Test: `pipe::session_end_reply_tests` and `ide::windows::tests` (unit, run); `windows_tasks.rs` checks the report (elevated, not run yet). Status: done. Unit tests pass, and the elevated tests in `windows_tasks.rs`, `windows_autostart.rs` and `windows_processes.rs` pass (2026-12-04).
-16c.2. Scenario 10 on this PC, from a Kiro session as `pks-sandbox`: a process started by WMI `Win32_Process.Create` and a scheduled task registered with `schtasks` each cannot reach the internet, each is listed as WIN-PERSIST, and both are gone when the window closes. Record the commands and results in `docs/poc/windows-kiro.md`. Status: partly done 2026-12-04. WMI escape blocked and flagged, and the sleeping process removed at close. The scheduled-task part is refused at registration, so its network block is not tested (gap recorded in `docs/poc/windows-kiro.md`).
+16c.2. Scenario 10 on this PC, from a Kiro session as `pks-sandbox`: a process started by WMI `Win32_Process.Create` and a scheduled task registered with `schtasks` each cannot reach the internet, each is listed as WIN-PERSIST, and both are gone when the window closes. Record the commands and results in `docs/poc/windows-kiro.md`. Status: done 2026-12-04. WMI escape blocked and flagged, and the sleeping process removed at close. The scheduled-task part: a task run as the sandbox account never starts, because the account lacks the "Log on as a batch job" right (test `windows_task_network`, elevated; recorded in `docs/poc/windows-kiro.md` and DECISIONS 2026-12-04). The firewall for the account's processes is tested by `windows_network`.
 16c.3. No false positives: a normal close of Kiro (no escapes) writes no WIN-PERSIST finding. Kiro's own children should be ended by the job before the cleanup runs. Test: a normal session, then `pumpkin-shell watch` or the signed log shows none. Status: done 2026-12-04. A clean session (no escape commands) wrote no WIN-PERSIST records. Session `99835d94ef2985d6b66e21b10b863de1`.
-16c.4. Live chat check on a fresh session (open item from 16b). Status: not run (needs sign-in in the Kiro window).
+16c.4. Live chat check on a fresh session (open item from 16b). Status: done 2026-12-04. The user ran a sandboxed Kiro session, and the agent answered in chat.
 16c.5. `doctor` FAIL lines checked live: stop the service, check that each FAIL line and fix matches the report, start the service again. Status: done 2026-12-04, passed (see `docs/poc/windows-kiro.md`).
 16c.6. Loopback rule: keep the wide rule as accepted in PRD section 11, or try the narrower WFP experiment. Status: decided 2026-12-04. The wide loopback rule is kept for the preview. Two accept-layer attempts did not block the sandbox (DECISIONS 2026-12-04); the narrow rule is parked, with a note on how to reopen it.
 
@@ -521,14 +521,62 @@ Extra, not in the original list: clipboard copy out and paste in, each after a d
 
 These replace the single Phase 17 for Windows. Order and rules: `.kiro/steering/organization.md`, "Windows build order". Each phase is one branch and one PR, and starts after the previous one is merged. Every phase must pass the Linux tests unchanged, and its Windows checks must run on Windows, with the escape corpus tests for that area run on Windows.
 
-**Phase 17a: Windows brokers.** Goal: URL open, the OAuth callback and git push approval work on Windows, through named pipes limited to the service and the sandbox account (PRD 6.2). Done when: PRD scenario 2 (sign-in callback) and scenario 12 (git push prompt) pass on Windows, and the broker pipes refuse every other account.
+**First Windows release: three phases (decided 2026-12-04, approved by the user).** The first Windows release is cut to three phases, run in this order. Each is one branch and one PR. The next phase starts after the previous PR is merged.
 
-**Phase 17b: Windows workspace integrity.** Goal: protected paths are staged and reviewed, not only write-denied, and the decoy and mass-delete checks run on Windows. Connects the shared code in `pks-core` (decoy, workspace, snapshot) and `pks-scan` (staged review, secrets). Done when: PRD scenarios 3, 4, 6 (decoy part) and 8 pass on Windows.
+1. **Phase 16c, close-out.** Branch `phase-16c-windows-closeout`. PRD scenario 10 on Windows, the live checks, and the loopback decision recorded (the wide rule is kept, see DECISIONS 2026-12-04).
+2. **Phases 17a and 17e, brokers and published ports.** Branch `phase-17a-windows-brokers`, one PR for both. Covers URL open and the sign-in run, the broker refusal test, broker logging, and the approval popup and `--publish` on the per-port block (17e.1 is done). Git push and copy-link stay refused on Windows with a clear message until a later release.
+3. **Phases 21 and 22, release and verification.** The release tag check and the verification, limited to the claimed set below.
 
-**Phase 17c: Windows network and process monitor.** Goal: WFP audit events and ETW process events feed the same rules as Linux (NET-DIRECT-CONNECT, EXEC rules), the unknown-host ask prompt works, and `host_ports` works. Done when: PRD scenarios 5, 7 and 9 pass on Windows.
+Deferred until after the first Windows release: 17b (decoys, staged writes, mass delete), 17c (monitor and `host_ports`), and the rest of 17d (toasts, pause, resume, kill, watch, folder picker). The dashboard start is already built and stays in.
 
-**Phase 17d: Windows alerts and control.** Goal: toast notifications, pause (suspend the job's processes), `resume`, `kill`, `watch`, the dashboard start in the background, and a folder picker. Done when: a decoy read shows a toast, a CRITICAL finding pauses Kiro, and `resume` and `kill` work on a Windows session.
+Claimed on Windows in the first release: the sandbox account, the file and network limits from Phase 16b, sign-in and link opening, published ports with approval, and the dashboard start. Not claimed on Windows in that release: decoys, staged writes and review, the process and network monitor, pause and kill, and the scenarios that depend on them. The release notes must say so.
 
-**Phase 17e: Windows published ports (optional).** Goal: `--publish` and the port popup on Windows. Only if the user asks for it in the first Windows release. Done when: the 20.8 security tests pass on Windows.
+Decided by the user (2026-12-04): Windows 10 and Windows 11 both go in the first release. This PC runs Windows 11 only, so Windows 10 checks need another machine or a VM. Open, not decided yet: the 1.0.6 release-tag decision for Phase 21.
 
-**Phase 22: Windows release verification.** Goal: the Windows release can be claimed. Escape corpus 100 percent on Windows, PRD scenarios 1 to 12 run on Windows 10 and 11, the Windows installer and release tag checked (Phase 21), and the ARM64 decision recorded. Done when: all of those are recorded in `docs/poc/` with the results.
+**Phase 17a: Windows brokers.** Goal: URL open and the OAuth callback work on Windows, through named pipes limited to the service and the sandbox account (PRD 6.2). Git push approval is deferred (see the first-release block above). Done when: PRD scenario 2 (sign-in callback) passes on Windows, and the broker pipes refuse every other account. Scenario 12 (git push prompt) is not part of the first Windows release.
+
+**Phase 17b: Windows workspace integrity.** Deferred until after the first Windows release (cut 2026-12-04). Goal: protected paths are staged and reviewed, not only write-denied, and the decoy and mass-delete checks run on Windows. Connects the shared code in `pks-core` (decoy, workspace, snapshot) and `pks-scan` (staged review, secrets). Done when: PRD scenarios 3, 4, 6 (decoy part) and 8 pass on Windows.
+
+**Phase 17c: Windows network and process monitor.** Deferred until after the first Windows release (cut 2026-12-04). Goal: WFP audit events and ETW process events feed the same rules as Linux (NET-DIRECT-CONNECT, EXEC rules), the unknown-host ask prompt works, and `host_ports` works. Done when: PRD scenarios 5, 7 and 9 pass on Windows.
+
+**Phase 17d: Windows alerts and control.** Deferred until after the first Windows release (cut 2026-12-04). The dashboard start (built 2026-12-04) stays in the first release. Goal: toast notifications, pause (suspend the job's processes), `resume`, `kill`, `watch`, the dashboard start in the background, and a folder picker. Done when: a decoy read shows a toast, a CRITICAL finding pauses Kiro, and `resume` and `kill` work on a Windows session.
+
+**Phase 17e: Windows published ports (branch `phase-17a-windows-brokers`, started 2026-12-04).** Goal: a server the agent starts inside the sandbox is not reachable from the user's account until the user approves it, as on Linux (PRD FR-PUB). The user asked for it on 2026-12-04, after seeing a sandbox server reachable with no approval. Design, the dropped first attempt and the measurements: DECISIONS 2026-12-04 (per-port block). Done when: the 20.8 security tests pass on Windows.
+
+- 17e.1 **Per-port block** (done). `network::block_port` and `unblock_port`. Elevated test `windows_publish_block`.
+- 17e.2 **Detect listeners.** Status 2026-12-04: the reader (`windows::listeners::sandbox_listeners`) and the new-port watch (`PortWatch`) are built and unit-tested. Wiring them into the service, and the measured gap, are still open. Only ports from 1024 up are offered, and never the callback port 3128, as on Linux (`offerable`). The service lists the TCP listeners owned by processes of the sandbox account (`GetExtendedTcpTable`) at a short interval, and blocks each new port at once. Ignore ports below 1024, the callback port 3128, and the ports the Linux code ignores (read `ports_changed` in `ide.rs`; Kiro's own listeners must not raise a popup each). Measure the gap between listen and block.
+- 17e.3 **Service requests.** New pipe requests to lift and restore a block, validated like the others. The block does not wait for the host.
+- 17e.4 **Popup and `--publish`.** The host asks "Your app started a local preview on port N. Open it?", with Deny as the default. At most 8 popups per session. A denied port is not offered again. `--publish N` skips the popup. Yes lifts the block and opens the browser.
+- 17e.5 **Close and log.** A share ends when its server stops or the session ends. Each share, denial and close goes to the signed log (`layer = "pub"`). The banner and the dashboard show active shares.
+- 17e.6 **Security tests.** The Linux 20.8 tests, ported to Windows.
+
+**Phase 22: Windows release verification.** Goal: the Windows release can be claimed. Escape corpus 100 percent on Windows, the claimed scenarios (first-release block above) run on Windows 10 and Windows 11, the Windows installer and release tag checked (Phase 21), and the ARM64 decision recorded. Done when: all of those are recorded in `docs/poc/` with the results.
+
+## Phase 17a steps (branch `phase-17a-windows-brokers`, started 2026-12-04)
+
+Reference: the Linux brokers (Phase 12): `pks-sandbox/src/linux/broker.rs` (protocol, handler trait), `pks-cli/src/broker.rs` (host prompt and actions), `pks-sandbox/src/linux/shim.rs` (the `xdg-open` and `git` wrappers).
+
+What Windows already gives us (checked 2026-12-04):
+- Kiro's sign-in redirect is `http://localhost:3128` with a listener inside the sandbox (DECISIONS 2026-11-19). On Windows the sandbox shares the host's loopback, and a user browser reaches a sandbox listener (`docs/poc/windows-kiro.md`). So the callback needs **no relay** on Windows. The Linux relay on 3128 is not needed here. Check it live in step 3.
+- The sandbox cannot run the user's Python, but Program Files is readable (Python 3.14 is there).
+
+Steps. Each step ends with its test. A step is not done until its test passes.
+
+17a.1 **URL open (the sign-in link).** Kiro calls `ShellExecute` for the link. The sandbox account has no browser registered, so nothing happens. Build:
+- A per-user handler for `http` and `https` in the sandbox profile (`HKU\<sandbox SID>\Software\Classes`), written by the service at session start, pointing to `pumpkin-shell.exe broker-open "%1"`.
+- The `broker-open` subcommand (hidden, like `sandbox-callback`) sends one line to the host over the broker pipe, and waits for the answer.
+- The broker pipe `\\.\pipe\pumpkin-shell-broker-<session>` is created by the host process (which runs as the user). Its ACL allows the user and the sandbox account only. Test: an elevated test shows another local account is refused.
+- The host asks on the terminal (as on Linux) and opens the link with `ShellExecuteW` as the user, only on "allow". Decisions go to the session log.
+Test: unit tests for the protocol (shared with Linux, `broker::parse`); elevated test for the pipe ACL; live: the Kiro sign-in link opens in the user's browser after the answer.
+
+**Notes kept (17a):** (1) 17a.1b: a live refusal test for a second local account is still open (the access list is checked as text only). (2) 17a.1c: a request waits until the user answers in the terminal (no timeout yet). (3) Copy-link and git push are not on Windows yet (17a.3). (4) The scheduled-task run (scenario 10) and the narrow loopback rule are parked, not part of 17a.
+
+17a.2 **Callback check.** After 17a.1, sign in. The browser redirects to `localhost:3128`, and the sandboxed Kiro receives it. Test: sign-in completes; Kiro shows the account; no relay process is used. Record in `docs/poc/windows-kiro.md`.
+
+17a.3 **git push approval (deferred: not in the first Windows release, cut 2026-12-04).** The sandbox's `git` is a wrapper (a copy of `pumpkin-shell.exe` named `git.exe` in a folder placed first on the sandbox PATH). It asks the host to push. The host shows the remote and branch, and pushes with the user's git on "allow". Forced pushes are refused with a warning, as on Linux. Test: unit tests for the request parse and the refused forms; live scenario 12 (`git push` prompt in the Kiro terminal).
+
+17a.4 **Log and dashboard.** Status 2026-12-04: the broker writes each open and push decision to the session log under layer `broker` (rules `BROKER-OPEN`, `BROKER-PUSH`, `BROKER-REFUSED`, as on Linux). Unit tests pass. The live `log verify` run after a real broker request is still open. Broker decisions go to the signed log under the same rule names as Linux (`REG-DIRECT-BYPASS` style IDs as used by Linux, see `broker.rs`). The dashboard shows them without changes. Test: `log verify` passes after a session with a broker request.
+
+17a.5 **Refuse other accounts.** Elevated test: a second local account cannot connect to the broker pipe. This is the Done-when item "the broker pipes refuse every other account".
+
+17a.6 **PR.** One PR for the phase. Checks: fmt, clippy with warnings denied, unit tests, `cargo deny`, `cargo audit`, and the elevated tests run in an administrator shell, with the results in the PR.

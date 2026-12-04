@@ -239,8 +239,15 @@ fn ranked(counts: HashMap<String, u64>) -> Vec<Count> {
 }
 
 /// Whether a process with this ID is alive.
+#[cfg(not(windows))]
 fn process_alive(pid: i32) -> bool {
     Path::new(&format!("/proc/{pid}")).exists()
+}
+
+/// Whether a process with this ID is alive (Windows asks the process handle).
+#[cfg(windows)]
+fn process_alive(pid: i32) -> bool {
+    u32::try_from(pid).is_ok_and(pks_sandbox::windows::processes::is_running)
 }
 
 /// Checks logs, remembering each result until the log changes.

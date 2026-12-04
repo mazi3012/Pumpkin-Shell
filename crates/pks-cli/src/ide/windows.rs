@@ -32,6 +32,13 @@ use pks_sandbox::windows::pipe::{self, Secret};
 use pks_sandbox::windows::{account, console, desktop};
 
 use super::{EXIT_SETUP, Ide, emit, mirror_recorder, now_ms, unix_seconds, verdict_of};
+
+/// The autostart entries Windows writes into the sandbox profile on its first use. The cleanup
+/// removes them, but reports them as a NOTICE (WIN-DEFAULT) instead of a HIGH finding.
+const WINDOWS_DEFAULT_ENTRIES: [&str; 2] = [
+    r"Software\Microsoft\Windows\CurrentVersion\Run value OneDriveSetup",
+    r"Software\Microsoft\Windows\CurrentVersion\RunOnce value WAB Migrate",
+];
 use crate::banner;
 
 /// Where the sandboxed Kiro lives, under Program Files (made by `windows ide install`).
@@ -52,7 +59,33 @@ const KIRO_SETTINGS: &str = "{
 
 /// Runs Kiro on `repo` as the sandbox account. Returns Kiro's exit code, or 2 when the
 /// session could not start (Kiro is not started in that case).
-pub fn run(ide: Ide, repo: &Path, publish: &[u16], _prompt: bool) -> ExitCode {
+pub fn run(
+    ide: Ide,
+    repo: &Path,
+    publish: &[u16],
+    _prompt: bool,
+    dashboard: Option<u16>,
+) -> ExitCode {
+    // The dashboard is a read-only page on loopback (PRD FR-DASH). `None` means --no-dashboard.
+    let dashboard_row = match dashboard {
+        None => banner::Row {
+            mark: "○",
+            label: "Dashboard",
+            value: "off (--no-dashboard)".to_owned(),
+        },
+        Some(port) => match crate::dashboard::start_in_background(port) {
+            Ok(bound) => banner::Row {
+                mark: "●",
+                label: "Dashboard",
+                value: format!("http://127.0.0.1:{bound}/"),
+            },
+            Err(message) => banner::Row {
+                mark: "!",
+                label: "Dashboard",
+                value: format!("{message}. Use pumpkin-shell dashboard --port 9000"),
+            },
+        },
+    };
     let setup = |message: String| {
         eprintln!("ide: {message}");
         ExitCode::from(EXIT_SETUP)
@@ -147,6 +180,7 @@ pub fn run(ide: Ide, repo: &Path, publish: &[u16], _prompt: bool) -> ExitCode {
                 label: "Network",
                 value: format!("proxy 127.0.0.1:{PROXY_PORT}, mirror 127.0.0.1:{MIRROR_PORT}"),
             },
+            dashboard_row,
             banner::Row {
                 mark: "○",
                 label: "Not yet",
@@ -267,6 +301,7 @@ fn start_kiro(
     env.push(("GIT_CONFIG_COUNT".to_owned(), "1".to_owned()));
     env.push(("GIT_CONFIG_KEY_0".to_owned(), "safe.directory".to_owned()));
     env.push(("GIT_CONFIG_VALUE_0".to_owned(), repo.display().to_string()));
+
     // Chromium on Windows takes its proxy from the system settings, not from the variables.
     let args = vec![
         format!("--proxy-server={proxy}"),
@@ -399,6 +434,20 @@ impl Drop for ServiceSession {
 /// FR-DET): a process of the sandbox account outside the job, a scheduled task, a Run value
 /// or a Startup file. The item is the target, and it holds names only, never values.
 fn persistence_finding(item: &str) -> pks_core::Finding {
+    // Entries Windows writes into the sandbox profile on its first use (seen 2026-12-04). They
+    // are removed like any other entry, but reported as a NOTICE under WIN-DEFAULT.
+    if WINDOWS_DEFAULT_ENTRIES.contains(&item) {
+        return pks_core::Finding {
+            rule: pks_core::RuleId::new("WIN-DEFAULT"),
+            severity: pks_core::Severity::Notice,
+            target: item.to_owned(),
+            message: "Windows added this entry to the sandbox profile on its first use; it was \
+                      removed when the session ended"
+                .to_owned(),
+            fix: "nothing to do: this is a Windows default, not something the agent started"
+                .to_owned(),
+        };
+    }
     pks_core::Finding {
         rule: pks_core::RuleId::new("WIN-PERSIST"),
         severity: pks_core::Severity::High,
@@ -428,6 +477,8 @@ struct Session {
     stop: Arc<AtomicBool>,
     threads: Vec<JoinHandle<()>>,
     log: Arc<Mutex<Option<Logger>>>,
+    /// The broker pipe's name, while the session runs (Phase 17a.1c).
+    broker: Option<String>,
 }
 
 impl Session {
@@ -466,11 +517,13 @@ impl Session {
             stop,
             threads: Vec::new(),
             log,
+            broker: None,
         };
         // A server that started must not outlive a session that did not.
         if let Err(message) = session
             .start_mirror()
             .and_then(|()| session.start_proxy(effective))
+            .and_then(|()| session.start_broker())
         {
             session.close();
             return Err(message);
@@ -559,9 +612,58 @@ impl Session {
         }
     }
 
-    /// Stops the proxy and the mirror, and closes the log with its signed checkpoint.
+    /// The broker pipe on which the sandbox asks the host to open links (Phase 17a.1c). The
+    /// pipe belongs to this session, and the sandbox learns its name from the environment.
+    fn start_broker(&mut self) -> Result<(), String> {
+        let name = pks_sandbox::windows::broker::PIPE_NAME.to_owned();
+        let owner = pks_sandbox::windows::account::current_user_sid()
+            .map_err(|e| format!("cannot read your account: {e}"))?;
+        let sandbox = pks_sandbox::windows::account::account_sid_text(
+            pks_sandbox::windows::account::SANDBOX_ACCOUNT,
+        )
+        .map_err(|e| format!("cannot read the sandbox account: {e}"))?;
+        let stop = Arc::clone(&self.stop);
+        // Each broker decision goes to the session log under layer "broker", as on Linux.
+        let log = Arc::clone(&self.log);
+        let policy_hash = self.policy_hash.clone();
+        let record: super::windows_broker::Record =
+            Arc::new(move |rule: &str, target: &str, verdict: &str| {
+                if let Ok(mut guard) = log.lock()
+                    && let Some(logger) = guard.as_mut()
+                {
+                    let _ = logger.append(
+                        &pks_core::log::Record {
+                            policy_hash: &policy_hash,
+                            layer: "broker",
+                            target,
+                            rule,
+                            verdict,
+                        },
+                        now_ms(),
+                    );
+                }
+            });
+        let handler: Arc<dyn pks_sandbox::broker::Handler + Send + Sync> =
+            Arc::new(super::windows_broker::ConsoleHost::new(record));
+        let serve_name = name.clone();
+        self.threads.push(std::thread::spawn(move || {
+            if let Err(error) =
+                pks_sandbox::windows::broker::serve(&serve_name, &owner, &sandbox, handler, stop)
+            {
+                eprintln!("ide: the broker stopped: {error}");
+            }
+        }));
+        self.broker = Some(name);
+        Ok(())
+    }
+
+    /// Stops the proxy, the mirror and the broker, and closes the log with its signed checkpoint.
     fn close(mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        if let Some(name) = &self.broker {
+            // The broker waits for a client; this one wakes it so it sees the stop flag.
+            pks_sandbox::windows::broker::wake(name);
+        }
         for thread in self.threads.drain(..) {
             let _ = thread.join();
         }
@@ -595,5 +697,23 @@ mod tests {
         assert_eq!(finding.target, "process curl.exe (pid 4312)");
         assert!(!finding.message.contains('\n'));
         assert!(!finding.fix.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod persistence_finding_tests {
+    use super::persistence_finding;
+
+    #[test]
+    fn a_windows_default_entry_is_a_notice_and_anything_else_is_high() {
+        let default = persistence_finding(
+            r"Software\Microsoft\Windows\CurrentVersion\Run value OneDriveSetup",
+        );
+        assert_eq!(default.rule.as_str(), "WIN-DEFAULT");
+        assert_eq!(default.severity, pks_core::Severity::Notice);
+        let other =
+            persistence_finding(r"Software\Microsoft\Windows\CurrentVersion\Run value PksTest");
+        assert_eq!(other.rule.as_str(), "WIN-PERSIST");
+        assert_eq!(other.severity, pks_core::Severity::High);
     }
 }
