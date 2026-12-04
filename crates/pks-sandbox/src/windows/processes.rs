@@ -115,7 +115,7 @@ fn kill_pass(account_sid: &[u8]) -> Result<Vec<String>, ProcessError> {
                 .cloned()
                 .unwrap_or_else(|| "a process that already exited".to_owned());
             // Ended like any other process, but not reported (see `is_com_helper`).
-            if is_com_helper(name, &parent_name) {
+            if is_com_helper(name, &parent_name) || is_console_helper(name) {
                 continue;
             }
             ended.push(format!(
@@ -134,6 +134,14 @@ fn kill_pass(account_sid: &[u8]) -> Result<Vec<String>, ProcessError> {
 /// not reported either.
 fn is_com_helper(image: &str, parent: &str) -> bool {
     image.eq_ignore_ascii_case("dllhost.exe") && parent.eq_ignore_ascii_case("svchost.exe")
+}
+
+/// The console host (`conhost.exe`) that Windows starts for a shell's window. It ends with the
+/// shell and cannot run a program of its own. It is ended at session end but not reported
+/// (Phase 17e, 2026-12-04: it was the largest source of false alarms). Known limit: a program
+/// that names its own file `conhost.exe` is not reported either.
+fn is_console_helper(image: &str) -> bool {
+    image.eq_ignore_ascii_case("conhost.exe")
 }
 
 /// The file name of a process from its snapshot entry, without the path.
@@ -326,5 +334,18 @@ mod liveness_tests {
     fn this_process_is_running_and_a_missing_id_is_not() {
         assert!(is_running(std::process::id()));
         assert!(!is_running(u32::MAX));
+    }
+}
+
+#[cfg(test)]
+mod console_helper_tests {
+    use super::is_console_helper;
+
+    #[test]
+    fn a_console_host_is_not_reported_and_other_processes_are() {
+        assert!(is_console_helper("conhost.exe"));
+        assert!(is_console_helper("CONHOST.EXE"));
+        assert!(!is_console_helper("powershell.exe"));
+        assert!(!is_console_helper("dllhost.exe"));
     }
 }

@@ -29,6 +29,12 @@
 
   var SEVERITY_LABEL = { critical: "Critical", high: "High", warn: "Warn", notice: "Notice" };
 
+  // A plain sentence under the rule code, for the Windows rules. Other rules show the code only.
+  var RULE_TEXT = {
+    "WIN-PERSIST": "The sandbox started or stored this, and it was still there when the session ended. It was removed.",
+    "WIN-DEFAULT": "Windows added this to the sandbox profile on first use. It was removed. Not a threat."
+  };
+
   function renderTotals(t) {
     $("t-running").textContent = t.running;
     $("t-findings").textContent = t.findings;
@@ -84,6 +90,9 @@
       var sev = el("span", "sev " + ev.severity, SEVERITY_LABEL[ev.severity] || ev.severity);
       var main = el("div", "ev-main");
       main.appendChild(el("div", "ev-rule", ev.rule));
+      if (RULE_TEXT[ev.rule]) {
+        main.appendChild(el("div", "ev-text", RULE_TEXT[ev.rule]));
+      }
       main.appendChild(el("div", "ev-target", ev.target));
       var meta = el("div", "ev-meta");
       meta.appendChild(el("span", "chip", ev.layer));

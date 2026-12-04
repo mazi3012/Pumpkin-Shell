@@ -32,6 +32,13 @@ use pks_sandbox::windows::pipe::{self, Secret};
 use pks_sandbox::windows::{account, console, desktop};
 
 use super::{EXIT_SETUP, Ide, emit, mirror_recorder, now_ms, unix_seconds, verdict_of};
+
+/// The autostart entries Windows writes into the sandbox profile on its first use. The cleanup
+/// removes them, but reports them as a NOTICE (WIN-DEFAULT) instead of a HIGH finding.
+const WINDOWS_DEFAULT_ENTRIES: [&str; 2] = [
+    r"Software\Microsoft\Windows\CurrentVersion\Run value OneDriveSetup",
+    r"Software\Microsoft\Windows\CurrentVersion\RunOnce value WAB Migrate",
+];
 use crate::banner;
 
 /// Where the sandboxed Kiro lives, under Program Files (made by `windows ide install`).
@@ -427,6 +434,20 @@ impl Drop for ServiceSession {
 /// FR-DET): a process of the sandbox account outside the job, a scheduled task, a Run value
 /// or a Startup file. The item is the target, and it holds names only, never values.
 fn persistence_finding(item: &str) -> pks_core::Finding {
+    // Entries Windows writes into the sandbox profile on its first use (seen 2026-12-04). They
+    // are removed like any other entry, but reported as a NOTICE under WIN-DEFAULT.
+    if WINDOWS_DEFAULT_ENTRIES.contains(&item) {
+        return pks_core::Finding {
+            rule: pks_core::RuleId::new("WIN-DEFAULT"),
+            severity: pks_core::Severity::Notice,
+            target: item.to_owned(),
+            message: "Windows added this entry to the sandbox profile on its first use; it was \
+                      removed when the session ended"
+                .to_owned(),
+            fix: "nothing to do: this is a Windows default, not something the agent started"
+                .to_owned(),
+        };
+    }
     pks_core::Finding {
         rule: pks_core::RuleId::new("WIN-PERSIST"),
         severity: pks_core::Severity::High,
@@ -676,5 +697,23 @@ mod tests {
         assert_eq!(finding.target, "process curl.exe (pid 4312)");
         assert!(!finding.message.contains('\n'));
         assert!(!finding.fix.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod persistence_finding_tests {
+    use super::persistence_finding;
+
+    #[test]
+    fn a_windows_default_entry_is_a_notice_and_anything_else_is_high() {
+        let default = persistence_finding(
+            r"Software\Microsoft\Windows\CurrentVersion\Run value OneDriveSetup",
+        );
+        assert_eq!(default.rule.as_str(), "WIN-DEFAULT");
+        assert_eq!(default.severity, pks_core::Severity::Notice);
+        let other =
+            persistence_finding(r"Software\Microsoft\Windows\CurrentVersion\Run value PksTest");
+        assert_eq!(other.rule.as_str(), "WIN-PERSIST");
+        assert_eq!(other.severity, pks_core::Severity::High);
     }
 }
