@@ -8,6 +8,7 @@
 
 pub mod account;
 pub mod autostart;
+pub mod broker;
 pub mod console;
 pub mod desktop;
 pub mod grant_log;
