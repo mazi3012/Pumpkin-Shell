@@ -422,6 +422,12 @@ pub fn handle(request: Request, log: &GrantLog, owner_sid: &str, session: &mut S
             Err(error) => format!("ERR {}", one_line(&error.to_string())),
         };
     }
+    if let Request::SessionStart { host_pid } = request {
+        return match session.start(host_pid, log, owner_sid) {
+            Ok(()) => "OK".to_owned(),
+            Err(error) => format!("ERR {}", one_line(&error.to_string())),
+        };
+    }
     let result = match request {
         Request::Grant(folder) => log
             .record(&folder)
