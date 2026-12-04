@@ -349,7 +349,7 @@ fn pipe_loop(owner: &str, log: &GrantLog) {
 /// Polls the sandbox's TCP listeners and blocks new ports until the user approves them.
 /// Runs on its own thread and stops when STOPPING is set.
 fn listener_loop(account_sid: &str, _owner_sid: &str) {
-    use crate::windows::listeners::{self, PortWatch};
+    use crate::windows::listeners::{self, PortWatch, offerable};
     use crate::windows::network;
 
     // Open the WFP engine once for all port blocking operations.
@@ -382,6 +382,11 @@ fn listener_loop(account_sid: &str, _owner_sid: &str) {
         let new_ports = port_watch.update(&listeners);
 
         for port in new_ports {
+            // Only offer ports that are offerable (>= 1024, not callback port)
+            if !offerable(port) {
+                continue;
+            }
+
             // Block the port for other accounts.
             match network::block_port(&engine, port) {
                 Ok(block) => {
