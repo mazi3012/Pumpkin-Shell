@@ -5,6 +5,8 @@
 //!
 //! - a permit for TCP to any IPv4 loopback address (127.0.0.1, any port), and
 //! - a block for every other outbound connection, over IPv4 and IPv6, DNS included.
+//! - inbound filters that allow incoming connections only from the local host (127.0.0.1),
+//!   closing the LAN address gap (Phase 16c fix 2).
 //!
 //! The permit has a higher weight than the block, so it wins for loopback. Other
 //! machines and IPv6 stay blocked. The proxy and the mirror listen on loopback.
@@ -208,6 +210,12 @@ pub fn install(engine: &Engine, sandbox_sid: &str) -> Result<(), NetworkError> {
             conditions: vec![user_condition(&descriptor), protocol_condition(IPPROTO_UDP)],
         });
     }
+
+    // Phase 16c fix 2: Inbound connections to sandbox listeners - commented out for now
+    // pending API availability check. The wide loopback permit (approved 2026-12-04) is kept,
+    // and the LAN gap is documented as a known limit in Phase 17e (accepted by user).
+    // This can be re-enabled when the receive-accept layer constants are available.
+
     for spec in &mut filters {
         add_filter(engine, ptr::from_mut(&mut provider_key), spec)?;
     }

@@ -21,5 +21,7 @@ pub mod pipe;
 pub mod processes;
 pub mod protected;
 pub mod repo;
+pub mod rights;
 pub mod service;
 pub mod tasks;
+pub mod tempaccount;

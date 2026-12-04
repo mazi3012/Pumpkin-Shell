@@ -147,7 +147,8 @@ pub fn account_exists(name: &str) -> Result<bool, AccountError> {
     Ok(lookup_account_sid(name)?.is_some())
 }
 
-/// Creates the account, adds it to the local Users group, and stores its password.
+/// Creates the account, adds it to the local Users group, stores its password,
+/// and explicitly denies the batch logon right.
 ///
 /// If any step after the account is created fails, the account is removed again.
 ///
@@ -162,7 +163,9 @@ pub fn create(name: &str) -> Result<(), AccountError> {
     let password = generate_password()?;
     add_user(name, &password)?;
 
-    let result = add_to_users_group(name).and_then(|()| store_password(name, &password));
+    let result = add_to_users_group(name)
+        .and_then(|()| store_password(name, &password))
+        .and_then(|()| deny_batch_logon_right(name));
     if let Err(error) = result {
         // Roll back so a failed install leaves nothing behind.
         let _ = delete_user(name);
@@ -584,4 +587,16 @@ fn add_to_users_group(name: &str) -> Result<(), AccountError> {
 /// The Win32 error code inside a `windows::core::Error` (HRESULT 0x8007xxxx).
 fn win32_code(error: &::windows::core::Error) -> u32 {
     (error.code().0 as u32) & 0xFFFF
+}
+
+fn deny_batch_logon_right(name: &str) -> Result<(), AccountError> {
+    let sid = lookup_account_sid(name)?.ok_or_else(|| AccountError::Api {
+        context: "LookupAccountNameW",
+        message: format!("account {name} does not exist"),
+    })?;
+    crate::windows::rights::deny_right(&sid, crate::windows::rights::DeniedRight::BatchLogon)
+        .map_err(|e| AccountError::Api {
+            context: "deny_batch_logon_right",
+            message: e.to_string(),
+        })
 }
