@@ -26,7 +26,7 @@ Ordered roadmap for building v1.0. Work one phase at a time, in number order. A 
 | 14 | npm and PyPI mirror | T12 | Linux | | done (PR #13 merged; 7 clients through the mirror, scenario 5 accepted as mirror-level test) |
 | 15 | Linux exec/connect auditing | T13 | Linux | | done (PR #14 merged; scenarios 7 and 9 tests, fail-closed tests; first real Kiro check 2026-11-22) |
 | 16 | Windows enforcement | T14 | Windows | | 16a done (PR #43 merged; repair fix PR #45 merged; CI green on `main` at 8258316). 16b merged (PR #46, CI green on `main` at 8e88ef7), not `done`: PRD scenario 10 has no end-to-end run, and the narrower loopback rule is open (see Progress (16b) under Phase 16). Plan and split in the Phase 16 section |
-| 16c | Windows close-out: PRD scenario 10 on Windows, live checks, loopback decision | PRD 14b | Windows | | in-progress (branch `phase-16c-windows-closeout`; first Windows release, phase 1 of 3) |
+| 16c | Windows close-out: PRD scenario 10 on Windows, live checks, loopback decision | PRD 14b | Windows | | in-progress: PR #48 merged to main; open: 16c.2 scheduled-task network check, 16c.4 live chat check (first Windows release, phase 1 of 3) |
 | 17 | Windows parity | T15 | Windows | | deferred: after first release |
 | 18 | v1.0 release (first release: Linux, Kiro) | T16 | Linux | **v1.0** | released: v1.0.0 (PR #16, 2026-11-22), patches to v1.0.4, and v1.0.5 (PR #36; tag and signed packages 2026-12-01, Latest). Corpus v1 32/32 passed 2026-12-01. Open: the done-when install check on Ubuntu 24.04 (under 5 minutes) is not verified |
 | 19 | Local dashboard (after first release) | FR-DASH | Linux | | done (Pumpkin-Shell Watch; tests and screenshot 2026-11-22) |
