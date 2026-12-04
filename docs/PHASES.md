@@ -32,7 +32,7 @@ Ordered roadmap for building v1.0. Work one phase at a time, in number order. A 
 | 19 | Local dashboard (after first release) | FR-DASH | Linux | | done (Pumpkin-Shell Watch; tests and screenshot 2026-11-22) |
 | 20 | Publish a sandbox port to the host (after 1.0.3) | FR-PUB | Linux | | done (PR #23, #26, #27, #28, #29, #30, #31, #32, #33 merged; 20.1 to 20.8 built; CI green) |
 | 21 | Windows free distribution (zip, hash, Sigstore, PowerShell install, Scoop) | PRD §9 | Windows | | merged (PR #41, CI green). Open: the release-tag check (needs the 1.0.6 decision); Scoop after the first Windows release. Not done until the release check passes |
-| 17a | Windows brokers: URL open, OAuth callback, git push approval | PRD 10 | Windows | | todo |
+| 17a | Windows brokers: URL open, OAuth callback, git push approval | PRD 10 | Windows | | in-progress (branch `phase-17a-windows-brokers`) |
 | 17b | Windows workspace integrity: staged writes, review, decoys, mass delete | PRD 8 | Windows | | todo |
 | 17c | Windows network and process monitor: ETW, WFP audit, ask prompt, host_ports | PRD 13 | Windows | | todo |
 | 17d | Windows alerts and control: toasts, pause, resume, kill, watch, dashboard start, folder picker | PRD 15 | Windows | | todo |
@@ -532,3 +532,30 @@ These replace the single Phase 17 for Windows. Order and rules: `.kiro/steering/
 **Phase 17e: Windows published ports (optional).** Goal: `--publish` and the port popup on Windows. Only if the user asks for it in the first Windows release. Done when: the 20.8 security tests pass on Windows.
 
 **Phase 22: Windows release verification.** Goal: the Windows release can be claimed. Escape corpus 100 percent on Windows, PRD scenarios 1 to 12 run on Windows 10 and 11, the Windows installer and release tag checked (Phase 21), and the ARM64 decision recorded. Done when: all of those are recorded in `docs/poc/` with the results.
+
+## Phase 17a steps (branch `phase-17a-windows-brokers`, started 2026-12-04)
+
+Reference: the Linux brokers (Phase 12): `pks-sandbox/src/linux/broker.rs` (protocol, handler trait), `pks-cli/src/broker.rs` (host prompt and actions), `pks-sandbox/src/linux/shim.rs` (the `xdg-open` and `git` wrappers).
+
+What Windows already gives us (checked 2026-12-04):
+- Kiro's sign-in redirect is `http://localhost:3128` with a listener inside the sandbox (DECISIONS 2026-11-19). On Windows the sandbox shares the host's loopback, and a user browser reaches a sandbox listener (`docs/poc/windows-kiro.md`). So the callback needs **no relay** on Windows. The Linux relay on 3128 is not needed here. Check it live in step 3.
+- The sandbox cannot run the user's Python, but Program Files is readable (Python 3.14 is there).
+
+Steps. Each step ends with its test. A step is not done until its test passes.
+
+17a.1 **URL open (the sign-in link).** Kiro calls `ShellExecute` for the link. The sandbox account has no browser registered, so nothing happens. Build:
+- A per-user handler for `http` and `https` in the sandbox profile (`HKU\<sandbox SID>\Software\Classes`), written by the service at session start, pointing to `pumpkin-shell.exe broker-open "%1"`.
+- The `broker-open` subcommand (hidden, like `sandbox-callback`) sends one line to the host over the broker pipe, and waits for the answer.
+- The broker pipe `\\.\pipe\pumpkin-shell-broker-<session>` is created by the host process (which runs as the user). Its ACL allows the user and the sandbox account only. Test: an elevated test shows another local account is refused.
+- The host asks on the terminal (as on Linux) and opens the link with `ShellExecuteW` as the user, only on "allow". Decisions go to the session log.
+Test: unit tests for the protocol (shared with Linux, `broker::parse`); elevated test for the pipe ACL; live: the Kiro sign-in link opens in the user's browser after the answer.
+
+17a.2 **Callback check.** After 17a.1, sign in. The browser redirects to `localhost:3128`, and the sandboxed Kiro receives it. Test: sign-in completes; Kiro shows the account; no relay process is used. Record in `docs/poc/windows-kiro.md`.
+
+17a.3 **git push approval.** The sandbox's `git` is a wrapper (a copy of `pumpkin-shell.exe` named `git.exe` in a folder placed first on the sandbox PATH). It asks the host to push. The host shows the remote and branch, and pushes with the user's git on "allow". Forced pushes are refused with a warning, as on Linux. Test: unit tests for the request parse and the refused forms; live scenario 12 (`git push` prompt in the Kiro terminal).
+
+17a.4 **Log and dashboard.** Broker decisions go to the signed log under the same rule names as Linux (`REG-DIRECT-BYPASS` style IDs as used by Linux, see `broker.rs`). The dashboard shows them without changes. Test: `log verify` passes after a session with a broker request.
+
+17a.5 **Refuse other accounts.** Elevated test: a second local account cannot connect to the broker pipe. This is the Done-when item "the broker pipes refuse every other account".
+
+17a.6 **PR.** One PR for the phase. Checks: fmt, clippy with warnings denied, unit tests, `cargo deny`, `cargo audit`, and the elevated tests run in an administrator shell, with the results in the PR.
