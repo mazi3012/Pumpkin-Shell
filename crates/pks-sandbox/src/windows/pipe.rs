@@ -721,13 +721,11 @@ fn host_is_running(pid: u32) -> bool {
         return false;
     }
     // Open the process with QUERY_LIMITED right to check if it's still running.
-    // This constant is defined as a constant in the windows crate, not a type.
-    // We use the underlying u32 value directly.
     const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
     // SAFETY: the handle is opened to read the exit code, and closed below.
     let Ok(handle) = (unsafe {
         OpenProcess(
-            windows::Win32::System::Threading::PROCESS_ACCESS_RIGHTS::from_raw(
+            windows::Win32::System::Threading::PROCESS_ACCESS_RIGHTS(
                 PROCESS_QUERY_LIMITED_INFORMATION,
             ),
             false,
