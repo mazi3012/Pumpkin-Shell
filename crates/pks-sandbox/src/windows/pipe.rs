@@ -25,7 +25,7 @@ use ::windows::Win32::System::Pipes::{
     PIPE_WAIT,
 };
 use ::windows::Win32::System::Threading::{
-    GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    GetExitCodeProcess, OpenProcess,
 };
 use ::windows::core::PCWSTR;
 
@@ -155,11 +155,13 @@ impl Session {
     #[allow(dead_code)]
     fn start(&mut self, host_pid: u32, log: &GrantLog, owner_sid: &str) -> Result<(), PipeError> {
         if self.engine.is_some() {
-            if host_is_running(self.host_pid) {
+            // If the host_pid is the same, this is a duplicate session request.
+            if self.host_pid == host_pid {
                 return Err(PipeError::BadRequest(
                     "a session is already running".to_owned(),
                 ));
             }
+            // Host process has changed - this is a stale session, clean it up.
             self.engine = None;
             self.host_pid = 0;
             repair(log, owner_sid)?;
@@ -720,8 +722,18 @@ fn host_is_running(pid: u32) -> bool {
     if pid == 0 {
         return false;
     }
+    // Open the process with QUERY_LIMITED right to check if it's still running.
+    // This constant is defined as a constant in the windows crate, not a type.
+    // We use the underlying u32 value directly.
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
     // SAFETY: the handle is opened to read the exit code, and closed below.
-    let Ok(handle) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }) else {
+    let Ok(handle) = (unsafe { 
+        OpenProcess(
+            windows::Win32::System::Threading::PROCESS_ACCESS_RIGHTS::from_raw(PROCESS_QUERY_LIMITED_INFORMATION),
+            false,
+            pid
+        ) 
+    }) else {
         return false;
     };
     let mut code = 0u32;
