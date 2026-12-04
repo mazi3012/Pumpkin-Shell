@@ -41,6 +41,9 @@ use ::windows::core::{GUID, PCWSTR, PWSTR};
 pub const PROXY_PORT: u16 = 3129;
 /// The loopback port of the npm and PyPI mirror (`pks-registry`).
 pub const MIRROR_PORT: u16 = 3130;
+/// The port where the IDE's OAuth sign-in callback listens inside the sandbox (PRD §6.2). The
+/// browser must reach it, so the published-port block never covers it.
+pub const CALLBACK_PORT: u16 = 3128;
 
 /// The WFP provider and sublayer that own the filters. Fixed keys so the filters
 /// can be recognized in `netsh wfp show filters`.

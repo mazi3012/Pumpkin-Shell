@@ -19,7 +19,9 @@ getrandom.workspace = true
 windows = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Security",
+    "Win32_NetworkManagement_IpHelper",
     "Win32_NetworkManagement_NetManagement",
+    "Win32_Networking_WinSock",
     "Win32_NetworkManagement_WindowsFilteringPlatform",
     "Win32_Security",
     "Win32_Security_Authentication_Identity",

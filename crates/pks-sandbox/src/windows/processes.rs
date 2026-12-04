@@ -41,6 +41,21 @@ pub fn is_running(pid: u32) -> bool {
     read && code == STILL_ACTIVE.0 as u32
 }
 
+/// Whether the process with this ID runs as the account. A process that cannot be opened or
+/// read counts as not owned, so an unreadable process is never mistaken for the sandbox's.
+#[must_use]
+pub fn pid_runs_as(pid: u32, account_sid: &[u8]) -> bool {
+    // SAFETY: OpenProcess takes no pointers. The handle is closed below when it opened.
+    let Ok(process) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) })
+    else {
+        return false;
+    };
+    let owned = is_owned_by(process, account_sid).unwrap_or(false);
+    // SAFETY: the handle was opened above and is closed once.
+    let _ = unsafe { CloseHandle(process) };
+    owned
+}
+
 /// Exit code given to every process this module ends.
 const KILLED_EXIT_CODE: u32 = 1;
 /// How many passes to make. A process started during one pass is caught by the next.
