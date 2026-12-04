@@ -14,23 +14,23 @@ path = "src/main.rs"
 
 [dependencies]
 clap.workspace = true
-pks-core = { path = "../pks-core", version = "1.0.6-beta" }
-pks-detect = { path = "../pks-detect", version = "1.0.6-beta" }
-pks-scan = { path = "../pks-scan", version = "1.0.6-beta" }
+pks-core = { path = "../pks-core", version = "1.0.6-beta.1" }
+pks-detect = { path = "../pks-detect", version = "1.0.6-beta.1" }
+pks-scan = { path = "../pks-scan", version = "1.0.6-beta.1" }
 serde.workspace = true
 serde_json.workspace = true
 
 # Windows sandbox account commands (Phase 16a).
 [target.'cfg(windows)'.dependencies]
-pks-sandbox = { path = "../pks-sandbox", version = "1.0.6-beta" }
-pks-registry = { path = "../pks-registry", version = "1.0.6-beta" }
-pks-proxy = { path = "../pks-proxy", version = "1.0.6-beta" }
+pks-sandbox = { path = "../pks-sandbox", version = "1.0.6-beta.1" }
+pks-registry = { path = "../pks-registry", version = "1.0.6-beta.1" }
+pks-proxy = { path = "../pks-proxy", version = "1.0.6-beta.1" }
 
 # Linux-only probes (doctor). Windows gets its own probes in Phase 16.
 [target.'cfg(target_os = "linux")'.dependencies]
-pks-registry = { path = "../pks-registry", version = "1.0.6-beta" }
-pks-sandbox = { path = "../pks-sandbox", version = "1.0.6-beta" }
-pks-proxy = { path = "../pks-proxy", version = "1.0.6-beta" }
+pks-registry = { path = "../pks-registry", version = "1.0.6-beta.1" }
+pks-sandbox = { path = "../pks-sandbox", version = "1.0.6-beta.1" }
+pks-proxy = { path = "../pks-proxy", version = "1.0.6-beta.1" }
 landlock.workspace = true
 libc.workspace = true
 
