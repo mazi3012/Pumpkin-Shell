@@ -602,8 +602,28 @@ impl Session {
         )
         .map_err(|e| format!("cannot read the sandbox account: {e}"))?;
         let stop = Arc::clone(&self.stop);
+        // Each broker decision goes to the session log under layer "broker", as on Linux.
+        let log = Arc::clone(&self.log);
+        let policy_hash = self.policy_hash.clone();
+        let record: super::windows_broker::Record =
+            Arc::new(move |rule: &str, target: &str, verdict: &str| {
+                if let Ok(mut guard) = log.lock()
+                    && let Some(logger) = guard.as_mut()
+                {
+                    let _ = logger.append(
+                        &pks_core::log::Record {
+                            policy_hash: &policy_hash,
+                            layer: "broker",
+                            target,
+                            rule,
+                            verdict,
+                        },
+                        now_ms(),
+                    );
+                }
+            });
         let handler: Arc<dyn pks_sandbox::broker::Handler + Send + Sync> =
-            Arc::new(super::windows_broker::ConsoleHost);
+            Arc::new(super::windows_broker::ConsoleHost::new(record));
         let serve_name = name.clone();
         self.threads.push(std::thread::spawn(move || {
             if let Err(error) =

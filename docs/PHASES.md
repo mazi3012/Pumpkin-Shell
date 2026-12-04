@@ -575,7 +575,7 @@ Test: unit tests for the protocol (shared with Linux, `broker::parse`); elevated
 
 17a.3 **git push approval (deferred: not in the first Windows release, cut 2026-12-04).** The sandbox's `git` is a wrapper (a copy of `pumpkin-shell.exe` named `git.exe` in a folder placed first on the sandbox PATH). It asks the host to push. The host shows the remote and branch, and pushes with the user's git on "allow". Forced pushes are refused with a warning, as on Linux. Test: unit tests for the request parse and the refused forms; live scenario 12 (`git push` prompt in the Kiro terminal).
 
-17a.4 **Log and dashboard.** Broker decisions go to the signed log under the same rule names as Linux (`REG-DIRECT-BYPASS` style IDs as used by Linux, see `broker.rs`). The dashboard shows them without changes. Test: `log verify` passes after a session with a broker request.
+17a.4 **Log and dashboard.** Status 2026-12-04: the broker writes each open and push decision to the session log under layer `broker` (rules `BROKER-OPEN`, `BROKER-PUSH`, `BROKER-REFUSED`, as on Linux). Unit tests pass. The live `log verify` run after a real broker request is still open. Broker decisions go to the signed log under the same rule names as Linux (`REG-DIRECT-BYPASS` style IDs as used by Linux, see `broker.rs`). The dashboard shows them without changes. Test: `log verify` passes after a session with a broker request.
 
 17a.5 **Refuse other accounts.** Elevated test: a second local account cannot connect to the broker pipe. This is the Done-when item "the broker pipes refuse every other account".
 

@@ -1,6 +1,6 @@
 //! The host side of the Windows brokers (PRD §6.2, Phase 17a.1c-e). The sandbox asks over the
 //! broker pipe, the user answers in a Windows dialog (Yes or No, No by default), and an
-//! allowed link opens in the user's browser.
+//! allowed link opens in the user's browser. Every decision is written to the session log.
 //!
 //! Only links can be opened for now. Copying a link and approving a `git push` come later
 //! (17a.3). Until then both are refused on Windows, and the reply says so.
@@ -8,8 +8,13 @@
 //! The dialog waits until it is answered. There is no timeout yet (see PHASES 17a notes).
 
 use std::process::Command;
+use std::sync::Arc;
 
 use pks_sandbox::broker::{Decision, Handler, Request};
+
+/// Writes one log entry: rule, target and verdict. Never the page's full URL or any other text
+/// the sandbox sent beyond these fields. The Linux broker writes the same shape.
+pub type Record = Arc<dyn Fn(&str, &str, &str) + Send + Sync>;
 
 /// The request line for opening a link. The host checks it again.
 #[must_use]
@@ -45,8 +50,18 @@ pub fn sandbox_open(url: &str) -> std::process::ExitCode {
     }
 }
 
-/// The host's answers. Each question is a Windows dialog.
-pub struct ConsoleHost;
+/// The host's answers. Each question is a Windows dialog, and each answer is logged.
+pub struct ConsoleHost {
+    record: Record,
+}
+
+impl ConsoleHost {
+    /// A host that writes its decisions through `record`.
+    #[must_use]
+    pub fn new(record: Record) -> Self {
+        Self { record }
+    }
+}
 
 impl Handler for ConsoleHost {
     fn approve(&self, request: &Request) -> Decision {
@@ -55,14 +70,24 @@ impl Handler for ConsoleHost {
                 let question = format!(
                     "The sandboxed IDE asks to open this link in your browser:\n\n{url}\n\nAllow?"
                 );
-                if pks_sandbox::windows::broker::ask_allow(&question) {
+                let decision = if pks_sandbox::windows::broker::ask_allow(&question) {
                     Decision::Allow
                 } else {
                     Decision::Deny
-                }
+                };
+                let verdict = match decision {
+                    Decision::Allow => "allow",
+                    Decision::CopyOnly | Decision::Deny => "deny",
+                };
+                (self.record)("BROKER-OPEN", &origin_of(url), verdict);
+                decision
             }
             // Not on Windows yet (17a.3). The answer is no, without asking.
-            Request::Push { .. } | Request::Refused { .. } => Decision::Deny,
+            Request::Push { remote, branch } => {
+                (self.record)("BROKER-PUSH", &format!("{remote} {branch}"), "deny");
+                Decision::Deny
+            }
+            Request::Refused { .. } => Decision::Deny,
         }
     }
 
@@ -71,6 +96,7 @@ impl Handler for ConsoleHost {
     }
 
     fn warn(&self, message: &str) {
+        (self.record)("BROKER-REFUSED", "sandbox request", "blocked");
         eprintln!("broker: refused a sandbox request: {message}");
     }
 
@@ -90,8 +116,18 @@ impl Handler for ConsoleHost {
     }
 }
 
+/// The scheme and host of a URL, without its path or query, which can carry login state.
+/// This is the Linux broker's rule. It is copied here because that module is Linux only.
+fn origin_of(url: &str) -> String {
+    let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    format!("{scheme}://{host}")
+}
+
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
     use super::*;
 
     #[test]
@@ -123,6 +159,33 @@ mod tests {
             remote: "origin".to_owned(),
             branch: "main".to_owned(),
         };
-        assert_eq!(ConsoleHost.approve(&request), Decision::Deny);
+        let host = ConsoleHost::new(Arc::new(|_: &str, _: &str, _: &str| {}));
+        assert_eq!(host.approve(&request), Decision::Deny);
+    }
+
+    #[test]
+    fn a_push_is_logged_as_denied_with_the_remote_and_the_branch() {
+        let logged = Arc::new(Mutex::new(Vec::<String>::new()));
+        let sink = Arc::clone(&logged);
+        let record: Record = Arc::new(move |rule: &str, target: &str, verdict: &str| {
+            if let Ok(mut list) = sink.lock() {
+                list.push(format!("{rule} {target} {verdict}"));
+            }
+        });
+        let request = Request::Push {
+            remote: "origin".to_owned(),
+            branch: "main".to_owned(),
+        };
+        assert_eq!(ConsoleHost::new(record).approve(&request), Decision::Deny);
+        let entries = logged.lock().map(|list| list.clone()).unwrap_or_default();
+        assert_eq!(entries, vec!["BROKER-PUSH origin main deny".to_owned()]);
+    }
+
+    #[test]
+    fn a_link_is_logged_by_its_origin_only() {
+        assert_eq!(
+            origin_of("https://app.example/x?code=1#frag"),
+            "https://app.example"
+        );
     }
 }
