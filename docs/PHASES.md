@@ -36,7 +36,7 @@ Ordered roadmap for building v1.0. Work one phase at a time, in number order. A 
 | 17b | Windows workspace integrity: staged writes, review, decoys, mass delete | PRD 8 | Windows | | todo |
 | 17c | Windows network and process monitor: ETW, WFP audit, ask prompt, host_ports | PRD 13 | Windows | | todo |
 | 17d | Windows alerts and control: toasts, pause, resume, kill, watch, dashboard start, folder picker | PRD 15 | Windows | | todo |
-| 17e | Windows published ports (optional: only if the user asks for it in the first Windows release) | FR-PUB | Windows | | todo |
+| 17e | Windows published ports (asked for by the user on 2026-12-04) | FR-PUB | Windows | | in-progress (branch `phase-17a-windows-brokers`; step 17e.1 done) |
 | 22 | Windows release verification: escape corpus, scenarios 1 to 12 on Windows 10 and 11 | PRD 16 | Windows | | todo |
 
 **First-release scope (set 2026-11-21, see DECISIONS.md):** Linux and Kiro only. Phases 6, 13, 16 and 17 are deferred until after the first release. Phase 6 keeps its number, and it is out of order on purpose. The PRD runs the Windows proof of concept early, so the design can change before anything depends on it. Nothing in the first release waits on Phase 6.
@@ -529,7 +529,14 @@ These replace the single Phase 17 for Windows. Order and rules: `.kiro/steering/
 
 **Phase 17d: Windows alerts and control.** Goal: toast notifications, pause (suspend the job's processes), `resume`, `kill`, `watch`, the dashboard start in the background, and a folder picker. Done when: a decoy read shows a toast, a CRITICAL finding pauses Kiro, and `resume` and `kill` work on a Windows session.
 
-**Phase 17e: Windows published ports (optional).** Goal: `--publish` and the port popup on Windows. Only if the user asks for it in the first Windows release. Done when: the 20.8 security tests pass on Windows.
+**Phase 17e: Windows published ports (branch `phase-17a-windows-brokers`, started 2026-12-04).** Goal: a server the agent starts inside the sandbox is not reachable from the user's account until the user approves it, as on Linux (PRD FR-PUB). The user asked for it on 2026-12-04, after seeing a sandbox server reachable with no approval. Design, the dropped first attempt and the measurements: DECISIONS 2026-12-04 (per-port block). Done when: the 20.8 security tests pass on Windows.
+
+- 17e.1 **Per-port block** (done). `network::block_port` and `unblock_port`. Elevated test `windows_publish_block`.
+- 17e.2 **Detect listeners.** The service lists the TCP listeners owned by processes of the sandbox account (`GetExtendedTcpTable`) at a short interval, and blocks each new port at once. Ignore ports below 1024, the callback port 3128, and the ports the Linux code ignores (read `ports_changed` in `ide.rs`; Kiro's own listeners must not raise a popup each). Measure the gap between listen and block.
+- 17e.3 **Service requests.** New pipe requests to lift and restore a block, validated like the others. The block does not wait for the host.
+- 17e.4 **Popup and `--publish`.** The host asks "Your app started a local preview on port N. Open it?", with Deny as the default. At most 8 popups per session. A denied port is not offered again. `--publish N` skips the popup. Yes lifts the block and opens the browser.
+- 17e.5 **Close and log.** A share ends when its server stops or the session ends. Each share, denial and close goes to the signed log (`layer = "pub"`). The banner and the dashboard show active shares.
+- 17e.6 **Security tests.** The Linux 20.8 tests, ported to Windows.
 
 **Phase 22: Windows release verification.** Goal: the Windows release can be claimed. Escape corpus 100 percent on Windows, PRD scenarios 1 to 12 run on Windows 10 and 11, the Windows installer and release tag checked (Phase 21), and the ARM64 decision recorded. Done when: all of those are recorded in `docs/poc/` with the results.
 
