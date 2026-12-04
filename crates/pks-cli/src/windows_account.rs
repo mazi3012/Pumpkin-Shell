@@ -230,9 +230,10 @@ fn describe(state: ServiceState) -> &'static str {
 /// service is kept, and the Kiro copy is replaced. The first failure stops the run and names
 /// the step that failed.
 fn install_all(kiro_source: Option<PathBuf>) -> ExitCode {
-    let steps: [(&str, Result<String, String>); 3] = [
+    let steps: [(&str, Result<String, String>); 4] = [
         ("sandbox account", install_account()),
         ("service", install_service_if_missing()),
+        ("link handler", install_link_handler()),
         (
             "Kiro copy",
             install_ide(kiro_source)
@@ -313,6 +314,31 @@ fn install_account() -> Result<String, String> {
         )),
         Err(error) => Err(error.to_string()),
     }
+}
+
+/// Copies this program to `%ProgramFiles%\Pumpkin-Shell\broker` and points the sandbox
+/// account's `http` and `https` links at that copy (Phase 17a.1d). The sandboxed IDE's link
+/// requests then reach the host through `pumpkin-shell broker-open`. The copy is replaced on
+/// every run, so an update is picked up.
+fn install_link_handler() -> Result<String, String> {
+    let source = std::env::current_exe().map_err(|e| format!("cannot find this program: {e}"))?;
+    let program_files = std::env::var_os("ProgramFiles")
+        .map(PathBuf::from)
+        .ok_or_else(|| "ProgramFiles is not set".to_owned())?;
+    let folder = program_files.join("Pumpkin-Shell").join("broker");
+    std::fs::create_dir_all(&folder)
+        .map_err(|e| format!("cannot create {}: {e}", folder.display()))?;
+    let target = folder.join("pumpkin-shell.exe");
+    std::fs::copy(&source, &target)
+        .map_err(|e| format!("cannot copy to {}: {e}", target.display()))?;
+    let command = format!("\"{}\" broker-open \"%1\"", target.display());
+    let password = account::stored_password(SANDBOX_ACCOUNT)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "no password is stored for the sandbox account".to_owned())?;
+    let sid = account::account_sid_text(SANDBOX_ACCOUNT).map_err(|e| e.to_string())?;
+    pks_sandbox::windows::autostart::set_link_handlers(SANDBOX_ACCOUNT, &password, &sid, &command)
+        .map_err(|e| e.to_string())?;
+    Ok(format!("http and https open through {}", target.display()))
 }
 
 fn install_service_if_missing() -> Result<String, String> {

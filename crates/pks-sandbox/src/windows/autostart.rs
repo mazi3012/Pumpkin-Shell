@@ -15,8 +15,8 @@ use ::windows::Win32::Foundation::{
 };
 use ::windows::Win32::Security::{LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT, LogonUserW};
 use ::windows::Win32::System::Registry::{
-    HKEY, HKEY_USERS, KEY_READ, KEY_SET_VALUE, RegCloseKey, RegDeleteValueW, RegEnumValueW,
-    RegOpenKeyExW,
+    HKEY, HKEY_USERS, KEY_READ, KEY_SET_VALUE, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ,
+    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegEnumValueW, RegOpenKeyExW, RegSetValueExW,
 };
 use ::windows::Win32::UI::Shell::{
     GetUserProfileDirectoryW, LoadUserProfileW, PROFILEINFOW, UnloadUserProfile,
@@ -355,6 +355,82 @@ fn clear_startup_folder(folder: &Path, mode: Mode) -> Result<Vec<String>, Autost
         ));
     }
     Ok(removed)
+}
+
+/// Writes the sandbox account's link handler for `http` and `https` (Phase 17a.1d). When
+/// the sandboxed IDE opens a link, Windows runs `command` (the program that asks the host to
+/// open it). The keys live under `Software\Classes` of the account's hive, which the
+/// session cleanup does not touch. The account's profile is loaded only for the write, and
+/// unloaded after it.
+///
+/// # Errors
+/// Fails when the logon, the profile load, or a registry write fails.
+pub fn set_link_handlers(
+    account: &str,
+    password: &str,
+    account_sid: &str,
+    command: &str,
+) -> Result<(), AutostartError> {
+    let token = Logon::new(account, password)?;
+    let mut user = wide(account);
+    let mut info = PROFILEINFOW {
+        dwSize: u32::try_from(size_of::<PROFILEINFOW>()).unwrap_or(0),
+        dwFlags: PI_NOUI,
+        lpUserName: PWSTR(user.as_mut_ptr()),
+        ..Default::default()
+    };
+    // SAFETY: `info` and the name it points to live for the call. The profile is unloaded below.
+    unsafe { LoadUserProfileW(token.0, &mut info) }.map_err(|e| api("LoadUserProfileW", &e))?;
+    let result = write_link_handlers(account_sid, command);
+    // SAFETY: the profile was loaded above with this token, and is unloaded once.
+    let _ = unsafe { UnloadUserProfile(token.0, info.hProfile) };
+    result
+}
+
+fn write_link_handlers(account_sid: &str, command: &str) -> Result<(), AutostartError> {
+    for scheme in ["http", "https"] {
+        let class = format!(r"{account_sid}\Software\Classes\{scheme}");
+        // A protocol key needs an empty `URL Protocol` value, or Windows does not use it.
+        write_string(&class, None, &format!("URL:{scheme} Protocol"))?;
+        write_string(&class, Some("URL Protocol"), "")?;
+        write_string(&format!(r"{class}\shell\open\command"), None, command)?;
+    }
+    Ok(())
+}
+
+/// Creates the key `path` under `HKEY_USERS` (if needed) and sets one string value.
+/// `name` `None` sets the default value.
+fn write_string(path: &str, name: Option<&str>, data: &str) -> Result<(), AutostartError> {
+    let key_path = wide(path);
+    let mut key = HKEY::default();
+    // SAFETY: the path buffer lives for the call; `key` receives the handle closed below.
+    let status = unsafe {
+        RegCreateKeyExW(
+            HKEY_USERS,
+            PCWSTR(key_path.as_ptr()),
+            None,
+            PCWSTR::null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_WRITE,
+            None,
+            &mut key,
+            None,
+        )
+    };
+    check(status, "RegCreateKeyExW")?;
+    let value_name = name.map(wide);
+    let name_ptr = value_name
+        .as_ref()
+        .map_or(PCWSTR::null(), |n| PCWSTR(n.as_ptr()));
+    let bytes: Vec<u8> = wide(data)
+        .iter()
+        .flat_map(|unit| unit.to_le_bytes())
+        .collect();
+    // SAFETY: `bytes` and the name live for the call; `key` is open.
+    let status = unsafe { RegSetValueExW(key, name_ptr, None, REG_SZ, Some(&bytes)) };
+    // SAFETY: the key came from RegCreateKeyExW and is closed once.
+    let _ = unsafe { RegCloseKey(key) };
+    check(status, "RegSetValueExW")
 }
 
 fn check(status: WIN32_ERROR, context: &'static str) -> Result<(), AutostartError> {

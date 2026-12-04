@@ -28,6 +28,31 @@ pub fn open_command(url: &str) -> Command {
     command
 }
 
+/// The request line for opening a link. The host checks it again.
+#[must_use]
+pub fn open_line(url: &str) -> String {
+    format!("open\t{url}")
+}
+
+/// The sandbox side: what the sandbox's link handler runs (`pumpkin-shell broker-open URL`).
+/// It sends the link to the host and exits 0 only when the host opened it.
+pub fn sandbox_open(url: &str) -> std::process::ExitCode {
+    match pks_sandbox::windows::broker::request(
+        pks_sandbox::windows::broker::PIPE_NAME,
+        &open_line(url),
+    ) {
+        Ok(reply) if reply.starts_with("ok\t") => std::process::ExitCode::SUCCESS,
+        Ok(reply) => {
+            eprintln!("broker-open: the host did not open the link: {reply}");
+            std::process::ExitCode::from(1)
+        }
+        Err(error) => {
+            eprintln!("broker-open: the host is not reachable: {error}");
+            std::process::ExitCode::from(1)
+        }
+    }
+}
+
 /// Asks the question on the terminal and reads the answer. End of input denies.
 fn ask(question: &str) -> bool {
     eprint!("{question}");
@@ -109,6 +134,14 @@ mod tests {
         assert_eq!(
             args,
             vec!["url.dll,FileProtocolHandler".to_owned(), url.to_owned()]
+        );
+    }
+
+    #[test]
+    fn the_open_request_is_one_tab_separated_line() {
+        assert_eq!(
+            open_line("https://a.example/x"),
+            "open\thttps://a.example/x"
         );
     }
 
