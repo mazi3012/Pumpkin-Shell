@@ -431,12 +431,14 @@ pub fn handle(request: Request, log: &GrantLog, owner_sid: &str, session: &mut S
 fn handle_port_offer(port: u16) -> String {
     // TODO: implement popup dialog for port approval
     // For now, always deny (the service doesn't show popups yet)
+    // When implemented, send PORT OFFER via pipe to host which shows dialog
     format!("DENIED {}", one_line(&port.to_string()))
 }
 
 /// Handles PORT ALLOW: lift the block on a port.
 fn handle_port_allow(port: u16) -> String {
     // TODO: implement lifting the port block and starting host relay
+    // When implemented, start the host relay listener and open browser
     format!("ALLOWED {}", one_line(&port.to_string()))
 }
 
