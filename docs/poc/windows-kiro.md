@@ -188,3 +188,11 @@ Unexplained: the first probe task (earlier the same day) disappeared before the 
 **WFP filter dump during the accept-layer test.** The filters are installed (three accept-layer permits and one accept-layer block, all named `Pumpkin-Shell sandbox filter`). The sandbox connection to the user's listener on 127.0.0.1:3131 was still permitted. Audit event IDs (5156, `Filter Run-Time ID` 1418971) do not match any `filterId` in the dump, and no clear-action permit appears on the accept layer. The filter that decides this connection is not identified yet. Sublayer data in the dump was not parsed.
 
 Decision: stop here, as agreed. The wide loopback permit stays. The narrow rule is parked. If reopened, first map the audit run-time IDs to filter IDs, for example with `netsh wfp capture`, and parse the sublayer weights from the dump.
+
+## Phase 16c, step 16c.2: scheduled task as the sandbox account (2026-12-04, third round)
+
+An administrator registered a task for the sandbox account with the stored password, ran it, and waited 30 seconds (test `windows_task_network`, run elevated). The task never started. Its last run time did not change, and its last result was 267011 ("has not yet run"). The cause, from `secedit /export /areas USER_RIGHTS`: the sandbox account (SID S-1-5-21-3432604380-1312673838-929580696-1057) is not in `SeBatchLogonRight`. That right lists Administrators, Backup Operators and Performance Log Users only. Task Scheduler needs it to run a task under a password. The earlier explanation in this file (the account is not logged on interactively) is not the cause.
+
+For scenario 10 this means a scheduled task cannot run as the sandbox account, so it cannot reach the internet. The firewall for the account's own processes is tested separately, in `windows_network`. The live refusal at registration ("Access is denied") fits the same missing right, but I did not test that directly.
+
+Not yet decided: add an explicit deny of the batch logon right for the sandbox account. That makes the protection independent of the default rights. It changes the account setup, so it needs your approval.
