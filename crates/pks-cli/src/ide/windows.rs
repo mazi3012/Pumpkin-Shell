@@ -155,10 +155,9 @@ pub fn run(ide: Ide, repo: &Path, publish: &[u16], _prompt: bool) -> ExitCode {
         ],
     );
     let mut service = ServiceSession::new(vec![repo.clone(), user_data.clone()], sandbox_sid);
-    let broker = session.broker.clone().unwrap_or_default();
     let started = service
         .begin()
-        .and_then(|()| start_kiro(&program, &repo, &user_data, &password, &broker));
+        .and_then(|()| start_kiro(&program, &repo, &user_data, &password));
     let exit = match started {
         Ok(running) => {
             let code = wait_for_exit(&running);
@@ -230,7 +229,6 @@ fn start_kiro(
     repo: &Path,
     user_data: &Path,
     password: &Secret,
-    broker: &str,
 ) -> Result<launch::Sandboxed, String> {
     let proxy = format!("http://127.0.0.1:{PROXY_PORT}");
     let mirror = format!("http://127.0.0.1:{MIRROR_PORT}");
@@ -269,8 +267,7 @@ fn start_kiro(
     env.push(("GIT_CONFIG_COUNT".to_owned(), "1".to_owned()));
     env.push(("GIT_CONFIG_KEY_0".to_owned(), "safe.directory".to_owned()));
     env.push(("GIT_CONFIG_VALUE_0".to_owned(), repo.display().to_string()));
-    // The sandboxed IDE and its helpers send their brokered requests to this pipe (17a.1c).
-    env.push(("PKS_BROKER_PIPE".to_owned(), broker.to_owned()));
+
     // Chromium on Windows takes its proxy from the system settings, not from the variables.
     let args = vec![
         format!("--proxy-server={proxy}"),
@@ -570,8 +567,7 @@ impl Session {
     /// The broker pipe on which the sandbox asks the host to open links (Phase 17a.1c). The
     /// pipe belongs to this session, and the sandbox learns its name from the environment.
     fn start_broker(&mut self) -> Result<(), String> {
-        let name = pks_sandbox::windows::broker::pipe_name(&self.id)
-            .map_err(|e| format!("cannot name the broker pipe: {e}"))?;
+        let name = pks_sandbox::windows::broker::PIPE_NAME.to_owned();
         let owner = pks_sandbox::windows::account::current_user_sid()
             .map_err(|e| format!("cannot read your account: {e}"))?;
         let sandbox = pks_sandbox::windows::account::account_sid_text(

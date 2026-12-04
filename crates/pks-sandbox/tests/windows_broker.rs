@@ -24,7 +24,7 @@ use ::windows::Win32::Security::{
 use ::windows::core::{PCWSTR, PWSTR};
 use pks_sandbox::broker::{Decision, Handler, Request};
 use pks_sandbox::windows::account::{self, SANDBOX_ACCOUNT};
-use pks_sandbox::windows::broker::{pipe_name, request, serve, wake};
+use pks_sandbox::windows::broker::{PIPE_NAME, request, serve, wake};
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
@@ -115,7 +115,7 @@ fn the_owner_and_the_sandbox_account_both_get_an_answer() {
     require_administrator();
     let owner_sid = account::current_user_sid().expect("read the owner SID");
     let sandbox_sid = sid_of_account(SANDBOX_ACCOUNT);
-    let name = pipe_name("pkstest17a1b").expect("a valid pipe name");
+    let name = PIPE_NAME.to_owned();
 
     let stop = Arc::new(AtomicBool::new(false));
     let handler: Arc<dyn Handler + Send + Sync> = Arc::new(Allow);

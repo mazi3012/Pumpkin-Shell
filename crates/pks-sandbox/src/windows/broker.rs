@@ -35,18 +35,10 @@ const SDDL_REVISION_1: u32 = 1;
 /// How long a client waits for the host's listener to come back between two requests.
 const CONNECT_WAIT: Duration = Duration::from_secs(5);
 
-/// The pipe name for one session. `session_id` must be letters and digits only.
-///
-/// # Errors
-/// Fails when the id is empty or holds anything else.
-pub fn pipe_name(session_id: &str) -> io::Result<String> {
-    if session_id.is_empty() || !session_id.bytes().all(|b| b.is_ascii_alphanumeric()) {
-        return Err(io::Error::other(
-            "the session id must be letters and digits",
-        ));
-    }
-    Ok(format!(r"\\.\pipe\pumpkin-shell-broker-{session_id}"))
-}
+/// The broker pipe's name. The sandbox's link handler is written once, so the name is
+/// fixed. The access list (see `access_sddl`) limits the pipe to the user's account and the
+/// sandbox account.
+pub const PIPE_NAME: &str = r"\\.\pipe\pumpkin-shell-broker";
 
 /// The security descriptor (SDDL) for the broker pipe: the user's account and the sandbox
 /// account, and nothing else. Pure, so the access list can be checked without a pipe.
@@ -231,14 +223,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_pipe_name_holds_only_the_session_id() {
-        assert_eq!(
-            pipe_name("ab12").ok().as_deref(),
-            Some(r"\\.\pipe\pumpkin-shell-broker-ab12")
-        );
-        for bad in ["", "a b", "x\\y", "../z", "a\tb"] {
-            assert!(pipe_name(bad).is_err(), "accepted {bad:?}");
-        }
+    fn the_pipe_name_is_the_broker_pipe_in_the_pipe_namespace() {
+        assert_eq!(PIPE_NAME, r"\\.\pipe\pumpkin-shell-broker");
     }
 
     #[test]
