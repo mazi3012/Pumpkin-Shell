@@ -113,8 +113,8 @@ included but may have some rough edges.
 #### Step 1: download and install
 
 ```powershell
-Invoke-WebRequest https://github.com/mazi3012/Pumpkin-Shell/releases/download/v1.0.6-beta/pumpkin-shell_windows_x86_64.zip -OutFile pumpkin-shell_windows_x86_64.zip
-Invoke-WebRequest https://github.com/mazi3012/Pumpkin-Shell/releases/download/v1.0.6-beta/pumpkin-shell_windows_x86_64.zip.sha256 -OutFile pumpkin-shell_windows_x86_64.zip.sha256
+Invoke-WebRequest https://github.com/mazi3012/Pumpkin-Shell/releases/download/v1.0.6/pumpkin-shell_windows_x86_64.zip -OutFile pumpkin-shell_windows_x86_64.zip
+Invoke-WebRequest https://github.com/mazi3012/Pumpkin-Shell/releases/download/v1.0.6/pumpkin-shell_windows_x86_64.zip.sha256 -OutFile pumpkin-shell_windows_x86_64.zip.sha256
 ```
 
 Check the hash:
