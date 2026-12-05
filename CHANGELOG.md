@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.0.6 - 2026-12-04
+### Added
+- **Windows beta release**: First Windows download with PowerShell installer, SHA-256 verification, and Sigstore signing. The sandbox is included (Phase 17a/17e complete).
+
+- **Windows sandbox**: `pumpkin-shell kiro` runs Kiro as the separate local account `pks-sandbox`, with network filters allowing only loopback TCP, and session cleanup on window close.
+
+- **Windows brokers**: URL open, OAuth callback, and git push approval through the host UI.
+
+- **Windows port publishing**: When a program the agent starts inside the sandbox opens a local port, a desktop popup asks "Open Preview" or "Deny". Deny is the default.
+
+### Changed
+- Version bumped to **1.0.6** for Windows beta release.
+
+### Fixed
+- Windows CI failures: Fixed `PROCESS_ACCESS_RIGHTS::from_raw` not found in windows-rs by using tuple constructor `PROCESS_ACCESS_RIGHTS(value)`.
+- Windows pipe protocol: Added `SessionStart` request handling to properly check for duplicate sessions.
+
 ## Unreleased
 
 ### Added

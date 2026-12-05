@@ -58,7 +58,6 @@ about what it tried.
   sandbox.
 - It does not protect data sent to a domain you allowed (for example the AI
   model's own API).
-- It does not run on macOS, and Windows comes later.
 - It is not a replacement for antivirus or an EDR product.
 - Escape claims are measured, not promised. See
   [docs/ESCAPE-CORPUS.md](docs/ESCAPE-CORPUS.md): 32 of 32 attacks pass on
@@ -68,9 +67,11 @@ about what it tried.
 
 ## Install
 
+### Linux
+
 Ubuntu 24.04, Debian or Linux Mint, on a 64-bit Intel or AMD PC. Two steps.
 
-### Step 1: install Pumpkin-Shell
+#### Step 1: install Pumpkin-Shell
 
 ```sh
 wget https://github.com/mazi3012/Pumpkin-Shell/releases/latest/download/pumpkin-shell_amd64.deb
@@ -82,7 +83,7 @@ On Ubuntu 24.04 the package also loads its AppArmor profile when the system
 requires it. Kiro is not installed by apt. Get it from
 [kiro.dev](https://kiro.dev/).
 
-### Step 2: open your project in Kiro
+#### Step 2: open your project in Kiro
 
 ```sh
 mkdir -p ~/my-project && git -C ~/my-project init -q && pumpkin-shell kiro ~/my-project
@@ -103,6 +104,86 @@ package installs).
 
 Kiro's own sign-in and service hosts are allowed by default, so no policy file
 is needed. Other sites ask you first.
+
+### Windows (beta)
+
+Windows 10 or 11, 64-bit. Pumpkin-Shell is in beta for Windows. The sandbox is
+included but may have some rough edges.
+
+#### Step 1: download and install
+
+```powershell
+Invoke-WebRequest https://github.com/mazi3012/Pumpkin-Shell/releases/download/v1.0.6-beta/pumpkin-shell_windows_x86_64.zip -OutFile pumpkin-shell_windows_x86_64.zip
+Invoke-WebRequest https://github.com/mazi3012/Pumpkin-Shell/releases/download/v1.0.6-beta/pumpkin-shell_windows_x86_64.zip.sha256 -OutFile pumpkin-shell_windows_x86_64.zip.sha256
+```
+
+Check the hash:
+
+```powershell
+$expected = Get-Content pumpkin-shell_windows_x86_64.zip.sha256
+$actual = (Get-FileHash pumpkin-shell_windows_x86_64.zip -Algorithm SHA256).Hash
+if ($actual -ne $expected) { throw "Hash mismatch" }
+```
+
+Install:
+
+```powershell
+.\install.ps1
+```
+
+The installer downloads the zip, checks its SHA-256 and (when cosign is installed) its
+Sigstore signature, and refuses to install if either check fails. It asks
+before it copies files to `%LOCALAPPDATA%\Programs\Pumpkin-Shell` and adds that
+folder to your user PATH.
+
+#### Step 2: install the sandbox
+
+Run these in an **administrator PowerShell**, once:
+
+```powershell
+pumpkin-shell windows install     # account, service, Kiro copy
+pumpkin-shell windows service start
+```
+
+Kiro must already be installed for your user (in
+`%LOCALAPPDATA%\Programs\Kiro`).
+
+#### Step 3: open your project in Kiro
+
+From a normal PowerShell, `pumpkin-shell doctor` shows what is ready, and
+`pumpkin-shell kiro C:\path\to\project` opens the project. Close the Kiro window
+to end the session; the repo access, the settings-folder access and the Kiro
+processes are removed then. The service starts manually, so run `windows service start` again
+after a reboot. To remove everything, run `pumpkin-shell windows uninstall` in an
+administrator PowerShell.
+
+**Windows will show a warning.** The download is not signed with a Windows
+(Authenticode) certificate yet, so Microsoft Defender SmartScreen may say
+"Windows protected your PC" and name an unknown publisher the first time you
+run it. That is what Windows shows for any new unsigned program. It does not by
+itself mean the file is bad. The checks above (SHA-256, Sigstore) are what tell
+you where the file came from.
+
+**Smart App Control.** If your PC has Smart App Control turned on, Windows can
+block an unsigned program with no "run anyway" button. Users of other unsigned
+tools report that the only way around it is to turn Smart App Control off for
+the whole PC. We do not suggest that. If that is your case, wait for a signed
+build, or use Linux.
+
+**Windows sandbox limits, compared with Linux:**
+- It is not a box. The sandbox account is a normal local user, and the Kiro window
+  shares your desktop (clipboard, screen). Whether the account can read your
+  profile has not been tested yet.
+- Network: TCP to any IPv4 loopback port is allowed, so the sandbox can reach
+  services on this machine that listen on 127.0.0.1. Other hosts, IPv6 and DNS
+  are blocked. Kiro's agent needs the loopback access.
+- Protected files (`.git/hooks`, `.kiro/hooks`, `.kiro/settings`) are write-denied
+  to the sandbox. There is no staged-write review yet (`review`, `allow-write`).
+- No brokers (URL open, sign-in callback, git push approval) on Windows yet — they
+  are built in the source on `main` and will be part of a future release.
+- `watch`, `resume`, `kill` and `restore` are Linux-only.
+- Kiro sign-in is kept in `%LOCALAPPDATA%\Pumpkin-Shell\kiro-user-data`; you sign
+  in once.
 
 If something fails, run `pumpkin-shell doctor`. Each FAIL line prints the fix.
 

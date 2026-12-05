@@ -1,6 +1,6 @@
 # RPM spec for pumpkin-shell (Phase 18.1). Built in CI in a Fedora container.
 Name:           pumpkin-shell
-Version:        1.0.5
+Version:        1.0.6
 Release:        1%{?dist}
 Summary:        Sandbox for AI-powered IDEs (Kiro first)
 License:        MIT

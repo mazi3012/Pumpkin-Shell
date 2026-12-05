@@ -48,9 +48,10 @@ jobs:
               echo "Cargo.toml says $cargo_version, not $version" >&2
               exit 2
           fi
-          rpm_version=$(printf '%s' "$version" | sed 's/-/~/g')
+          rpm_version=$(printf '%s\n' "$version" | sed 's/-/~/g')
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          sed -i "s/^Version:.*/Version:        $rpm_version/" packaging/rpm/pumpkin-shell.spec
+          sed -i "s/^Version:.*/Version:        $rpm_version/" \
+            packaging/rpm/pumpkin-shell.spec
           mkdir -p "$HOME/rpmbuild/SOURCES" dist
           git archive --format=tar.gz --prefix="pumpkin-shell-$rpm_version/" \
             -o "$HOME/rpmbuild/SOURCES/pumpkin-shell-$rpm_version.tar.gz" HEAD
