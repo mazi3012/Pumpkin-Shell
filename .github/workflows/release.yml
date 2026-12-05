@@ -150,10 +150,21 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # This job does not check out the repository, so name it explicitly.
+          # Read this tag's version notes without checking out the repository.
+          gh api "repos/$GITHUB_REPOSITORY/contents/CHANGELOG.md?ref=$GITHUB_REF_NAME" \
+            --jq .content | base64 --decode > "$RUNNER_TEMP/CHANGELOG.md"
+          awk -v version="${GITHUB_REF_NAME#v}" '
+            /^## / {
+              if (found) exit
+              if (index($0, "## " version " - ") == 1) { found=1; next }
+            }
+            found { print }
+            END { if (!found) exit 1 }
+          ' "$RUNNER_TEMP/CHANGELOG.md" > "$RUNNER_TEMP/release-notes.md"
+          test -s "$RUNNER_TEMP/release-notes.md"
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
             --title "$GITHUB_REF_NAME" \
-            --notes "Escape corpus v1: see docs/ESCAPE-CORPUS.md." dist/* \
+            --notes-file "$RUNNER_TEMP/release-notes.md" dist/* \
             || gh release upload "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --clobber
 
   provenance:

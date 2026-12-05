@@ -1,42 +1,32 @@
 # Changelog
 
 ## 1.0.6 - 2026-12-04
-### Added
-- **Windows beta release**: First Windows download with PowerShell installer, SHA-256 verification, and Sigstore signing. The sandbox is included (Phase 17a/17e complete).
 
-- **Windows sandbox**: `pumpkin-shell kiro` runs Kiro as the separate local account `pks-sandbox`, with network filters allowing only loopback TCP, and session cleanup on window close.
+### Windows preview
+- Added a 64-bit Windows download and PowerShell installer. The installer verifies
+  the download's SHA-256 hash and, when cosign is installed, its Sigstore signature.
 
-- **Windows brokers**: URL open, OAuth callback, and git push approval through the host UI.
+- Added a Kiro sandbox that runs under the separate `pks-sandbox` account. The
+  Windows service applies network filters that allow loopback TCP, and session
+  access and Kiro processes are cleaned up when the window closes.
 
-- **Windows port publishing**: When a program the agent starts inside the sandbox opens a local port, a desktop popup asks "Open Preview" or "Deny". Deny is the default.
+- Added host brokers for opening URLs, OAuth callbacks, and approving Git pushes.
 
-### Changed
-- Version bumped to **1.0.6** for Windows beta release.
+- Added port publishing prompts when a sandboxed app opens a local port. Deny is
+  the default.
+
+The Windows preview is not signed with an Authenticode certificate, so
+SmartScreen may show a warning. The Windows service must be started manually
+again after a reboot.
 
 ### Fixed
-- Windows CI failures: Fixed `PROCESS_ACCESS_RIGHTS::from_raw` not found in windows-rs by using tuple constructor `PROCESS_ACCESS_RIGHTS(value)`.
-- Windows pipe protocol: Added `SessionStart` request handling to properly check for duplicate sessions.
+- Fixed a Windows build error by using the `PROCESS_ACCESS_RIGHTS` tuple
+  constructor supported by windows-rs.
+- Fixed duplicate-session detection in the Windows pipe protocol by handling
+  `SessionStart` requests.
+- Restored the project README.
 
 ## Unreleased
-
-### Added
-- Windows preview download (Phase 21): `pumpkin-shell_windows_x86_64.zip`, a
-  `.sha256` file, a Sigstore bundle and a PowerShell installer (`install.ps1`),
-  all attached to the release and signed with cosign. The zip has no Windows
-  sandbox yet, and it is not signed with an Authenticode certificate, so Windows
-  shows a SmartScreen warning. The README says so.
-
-- Windows sandbox, on `main` (PR #46, not released): `pumpkin-shell kiro`
-  runs Kiro as the separate local account `pks-sandbox`, with its own settings folder
-  (updates off), network filters that allow only loopback TCP, and a session cleanup on
-  window close. `windows install` sets up the account, the service and the Kiro copy in
-  one administrator command; `windows uninstall` removes them. `doctor` reports the
-  account, the service and the Kiro copy on Windows.
-- Windows sandbox limits are listed in the README. Loopback TCP to any port is an
-  exception to the sandbox rules (PRD section 11), needed for Kiro's agent.
-
-### Fixed
-- Restored the project README, which had been replaced by a personal profile text.
 
 ## 1.0.5 - 2026-12-01
 ### Added
