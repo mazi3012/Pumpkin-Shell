@@ -2,6 +2,8 @@
 
 **Run Kiro with auto-approve inside a project-scoped sandbox.**
 
+**Other Ide such as Vs code, cursor,claude code are comming soon.**
+
 Pumpkin-Shell gives Kiro a restricted project environment and mediates network
 access. Linux is the stable platform; Windows support is a preview with
 documented limitations. Kiro is currently the supported IDE.
